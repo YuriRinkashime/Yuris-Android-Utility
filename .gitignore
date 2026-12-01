@@ -1,8 +1,22 @@
+# Virtual environments & Python cache
 .venv/
+venv/
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+
+# Local downloaded binaries & runtime output
 bin/
 logs/
 pulls/
 recordings/
 *.zip
+
+# Build & IDE artifacts
+build/
+dist/
+*.spec
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
