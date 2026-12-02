@@ -205,7 +205,7 @@ QMenu::separator {
     background-color: #1E293B;
     margin: 4px 8px;
 }
-QLineEdit, QComboBox {
+QLineEdit, QComboBox, QSpinBox {
     background-color: #0A0E16;
     border: 1px solid #243146;
     border-radius: 7px;
@@ -213,10 +213,10 @@ QLineEdit, QComboBox {
     color: #F1F5F9;
     selection-background-color: #0284C7;
 }
-QLineEdit:focus, QComboBox:focus {
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
     border-color: #38BDF8;
 }
-QLineEdit:disabled, QComboBox:disabled {
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {
     color: #475569;
     background-color: #080B11;
     border-color: #172030;
@@ -444,11 +444,19 @@ class DropOverlay(QWidget):
         bl.addWidget(self._detail)
         outer.addWidget(box)
 
-    def show_for_files(self, files: list[str]) -> None:
+    def show_for_files(self, files: list[str], context_hint: str = "") -> None:
         paths = [Path(f) for f in files]
         exts = {p.suffix.lower() for p in paths}
 
-        if exts == {".apk"}:
+        if paths[0].name.lower() == "payload.bin":
+            self._badge.setText("OTA PAYLOAD")
+            self._title.setText("Load into Payload Dumper")
+            self._detail.setText(paths[0].name)
+        elif exts == {".gz"}:
+            self._badge.setText("GSI / DSU IMAGE")
+            self._title.setText("Load into DSU / GSI Launcher")
+            self._detail.setText(paths[0].name)
+        elif exts == {".apk"}:
             if len(paths) > 1:
                 self._badge.setText("SPLIT APKS DETECTED")
                 self._title.setText(f"Install {len(paths)} Split APKs")
@@ -458,12 +466,23 @@ class DropOverlay(QWidget):
                 self._title.setText("Load into APK Installer")
                 self._detail.setText(paths[0].name)
         elif exts <= {".img", ".bin"}:
-            self._badge.setText("PARTITION IMAGE")
-            self._title.setText("Load into Fastboot Flasher")
+            if context_hint == "rom_boot":
+                self._badge.setText("BOOT / RECOVERY IMAGE")
+                self._title.setText("Inspect in ROM Tools")
+            elif context_hint == "rom_dsu":
+                self._badge.setText("GSI / DSU IMAGE")
+                self._title.setText("Load into DSU / GSI Launcher")
+            else:
+                self._badge.setText("PARTITION IMAGE")
+                self._title.setText("Load into Fastboot Flasher")
             self._detail.setText(paths[0].name)
         elif exts == {".zip"}:
-            self._badge.setText("ARCHIVE")
-            self._title.setText("Load into ADB Sideload")
+            if context_hint == "rom_payload":
+                self._badge.setText("OTA ARCHIVE")
+                self._title.setText("Load into Payload Dumper")
+            else:
+                self._badge.setText("ZIP ARCHIVE")
+                self._title.setText("ADB Sideload or Payload Dumper")
             self._detail.setText(paths[0].name)
         else:
             self._badge.setText("ADB FILE PUSH")

@@ -1,5 +1,15 @@
 # Changelog
 
+## v3.1.0 - 2026-12-02
+- Fixed Windows ADB daemon pipe-inheritance hang in `DeviceMonitor` by launching `adb start-server` with `DEVNULL` and `close_fds=True`, raising poll timeouts to 5.0s with `stdin=DEVNULL`, and emitting manual Refresh diagnostics and troubleshooting hints to the Live Output Console.
+- Added **Saved Flash Profiles** (`profiles/*.json`) inside Fastboot Batch Flash Queue with Save/Load/Delete controls and missing-image validation prior to execution.
+- Added **Live Logcat Viewer** (`modules/logcat_tab.py`) with non-blocking `QProcess` streaming (`logcat -v threadtime`), severity color-coding, level/tag/PID-or-package/regex filters, Pause/Resume, Auto-Scroll, device buffer clear, and export to `logs/`.
+- Added **ROM Tools** (`modules/rom_tools_tab.py`) featuring:
+  - **Payload Dumper** (`payload-dumper-go` integration + dynamic GitHub release installer in Binary Manager).
+  - **Boot / Recovery Image Tool** with pure-Python stdlib `ANDROID!` v0–v4 header inspector (`core/boot_inspector.py`) and local/ADB-root `magiskboot` unpack/repack/ramdisk inspection (with automatic `.bak` backups).
+  - **DSU / GSI Launcher** with background stdlib `gzip` compression, uncompressed byte calculation, `VerificationActivity` intent launch, and `gsi_tool` status/disable/wipe controls.
+- Updated whole-window `DropOverlay` and routing in `main.py` for `payload.bin`, `.gz`/`.img.gz`, context-aware `.img`/`.bin`, and `.zip` (ADB Sideload vs Payload Dumper prompt).
+
 ## v3.0.0 - 2026-12-01
 - Replaced sidebar `QListWidget` with fixed-height `QButtonGroup` navigation to eliminate overlap glitches.
 - Removed Qt `&` mnemonic underscores across tabs and cards.

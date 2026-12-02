@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -34,6 +36,8 @@ from core.runner import CommandJob, CommandRunner
 from modules.adb_tab import AdbTab
 from modules.extras_tab import ExtrasTab
 from modules.fastboot_tab import FastbootTab
+from modules.logcat_tab import LogcatTab
+from modules.rom_tools_tab import RomToolsTab
 from modules.scrcpy_tab import ScrcpyTab
 from ui.binary_dialog import BinaryManagerDialog
 from ui.common import DARK_QSS, DropOverlay
@@ -48,10 +52,18 @@ LOG_COLORS = {
 }
 
 
+def _zip_contains_payload(zip_path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            return any(Path(name).name.lower() == "payload.bin" for name in zf.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Yuri's Android Utility v3.0")
+        self.setWindowTitle("Yuri's Android Utility v3.1.0")
         self.resize(1220, 790)
         self.setAcceptDrops(True)
 
@@ -88,7 +100,7 @@ class MainWindow(QMainWindow):
 
         title = QLabel("YURI'S ANDROID UTILITY")
         title.setStyleSheet("font-size: 15px; font-weight: 800; color: #38BDF8; letter-spacing: 1px;")
-        ver_pill = QLabel("v3.0")
+        ver_pill = QLabel("v3.1.0")
         ver_pill.setStyleSheet(
             "background-color: #132238; color: #7DD3FC; border: 1px solid #1E3A5F; "
             "border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 700;"
@@ -107,7 +119,7 @@ class MainWindow(QMainWindow):
         self._chk_auto.toggled.connect(self._monitor.set_auto_enabled)
 
         btn_refresh = QPushButton("Refresh")
-        btn_refresh.clicked.connect(self._monitor.trigger_refresh)
+        btn_refresh.clicked.connect(lambda _=False: self._monitor.trigger_refresh(manual=True))
 
         # Terminal Dropdown Button
         btn_term = QPushButton("Terminal  ▾")
@@ -154,12 +166,23 @@ class MainWindow(QMainWindow):
         self._adb_tab = AdbTab(self._bin, self._selected_adb_serial, self._run_adb, self._run_powershell)
         self._fastboot_tab = FastbootTab(self._run_fastboot, self._run_fastboot_queue)
         self._scrcpy_tab = ScrcpyTab(self._launch_scrcpy, self._runner.kill_sessions)
+        self._logcat_tab = LogcatTab(self._bin, self._selected_adb_serial, self._append_log)
+        self._rom_tools_tab = RomToolsTab(
+            self._bin,
+            self._run_tool,
+            self._run_adb,
+            self._run_adb_queue,
+            lambda: self._open_binary_manager(first_launch=False),
+            self._append_log,
+        )
         self._extras_tab = ExtrasTab(self._run_adb, self._run_adb_to_file, self._run_adb_queue)
 
         for idx, (name, tab) in enumerate((
             ("ADB", self._adb_tab),
             ("Fastboot", self._fastboot_tab),
             ("Scrcpy", self._scrcpy_tab),
+            ("Logcat", self._logcat_tab),
+            ("ROM Tools", self._rom_tools_tab),
             ("Extras", self._extras_tab),
         )):
             btn = QPushButton(name)
@@ -248,6 +271,7 @@ class MainWindow(QMainWindow):
     def _wire_signals(self) -> None:
         self._nav_group.idClicked.connect(self._stack.setCurrentIndex)
         self._monitor.devices_updated.connect(self._on_devices_updated)
+        self._monitor.diagnostic_logged.connect(self._append_log)
         self._runner.log_chunk.connect(self._append_log)
         self._runner.busy_changed.connect(self._on_busy_changed)
         self._runner.sessions_changed.connect(self._scrcpy_tab.set_session_count)
@@ -255,6 +279,17 @@ class MainWindow(QMainWindow):
     def _switch_module(self, idx: int) -> None:
         self._nav_buttons[idx].setChecked(True)
         self._stack.setCurrentIndex(idx)
+
+    def _drop_context_hint(self) -> str:
+        if self._stack.currentWidget() is self._rom_tools_tab:
+            sub = self._rom_tools_tab.current_subtab_index()
+            if sub == 0:
+                return "rom_payload"
+            if sub == 1:
+                return "rom_boot"
+            if sub == 2:
+                return "rom_dsu"
+        return ""
 
     # Whole-Window Drag and Drop
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -266,7 +301,7 @@ class MainWindow(QMainWindow):
         if event.mimeData().hasUrls():
             files = [u.toLocalFile() for u in event.mimeData().urls() if Path(u.toLocalFile()).is_file()]
             if files:
-                self._drop_overlay.show_for_files(files)
+                self._drop_overlay.show_for_files(files, context_hint=self._drop_context_hint())
                 event.acceptProposedAction()
                 return
         event.ignore()
@@ -274,20 +309,61 @@ class MainWindow(QMainWindow):
     def _handle_dropped_files(self, files: list[str]) -> None:
         paths = [Path(f) for f in files]
         exts = {p.suffix.lower() for p in paths}
+        hint = self._drop_context_hint()
 
-        if exts == {".apk"}:
+        if paths[0].name.lower() == "payload.bin":
+            self._switch_module(4)
+            self._rom_tools_tab.load_dropped_payload(files[0])
+            self._append_log(f"[INFO] Loaded payload.bin into ROM Tools Payload Dumper: {paths[0]}\n", "info")
+        elif exts == {".apk"}:
             self._switch_module(0)
             self._adb_tab.load_dropped_apks(files)
             self._append_log(f"[INFO] Dropped {len(files)} APK file(s).\n", "info")
+        elif exts == {".gz"}:
+            self._switch_module(4)
+            self._rom_tools_tab.load_dropped_dsu(files[0])
+            self._append_log(f"[INFO] Loaded GSI archive into DSU / GSI Launcher: {paths[0].name}\n", "info")
         elif exts <= {".img", ".bin"}:
-            self._switch_module(1)
-            guessed = self._fastboot_tab.load_dropped_image(files[0])
-            note = f" (auto-selected partition: {guessed})" if guessed else ""
-            self._append_log(f"[INFO] Loaded image into Fastboot: {paths[0].name}{note}\n", "info")
+            if hint == "rom_boot":
+                self._switch_module(4)
+                self._rom_tools_tab.load_dropped_boot_image(files[0])
+                self._append_log(f"[INFO] Inspecting image in ROM Tools: {paths[0].name}\n", "info")
+            elif hint == "rom_dsu":
+                self._switch_module(4)
+                self._rom_tools_tab.load_dropped_dsu(files[0])
+                self._append_log(f"[INFO] Loaded GSI image into DSU / GSI Launcher: {paths[0].name}\n", "info")
+            else:
+                self._switch_module(1)
+                guessed = self._fastboot_tab.load_dropped_image(files[0])
+                note = f" (auto-selected partition: {guessed})" if guessed else ""
+                self._append_log(f"[INFO] Loaded image into Fastboot: {paths[0].name}{note}\n", "info")
         elif exts == {".zip"}:
-            self._switch_module(0)
-            self._adb_tab.load_dropped_zip(files[0])
-            self._append_log(f"[INFO] Loaded ZIP into ADB Sideload: {paths[0].name}\n", "info")
+            if hint == "rom_payload":
+                self._switch_module(4)
+                self._rom_tools_tab.load_dropped_payload(files[0])
+                self._append_log(f"[INFO] Loaded OTA ZIP into Payload Dumper: {paths[0].name}\n", "info")
+                return
+
+            has_payload = _zip_contains_payload(paths[0])
+            box = QMessageBox(self)
+            box.setWindowTitle("Route Dropped ZIP")
+            note = " (payload.bin detected inside)" if has_payload else ""
+            box.setText(f"How would you like to open '{paths[0].name}'{note}?")
+            btn_sideload = box.addButton("ADB Sideload", QMessageBox.ButtonRole.AcceptRole)
+            btn_payload = box.addButton("Payload Dumper", QMessageBox.ButtonRole.ActionRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(btn_payload if has_payload else btn_sideload)
+            box.exec()
+
+            clicked = box.clickedButton()
+            if clicked == btn_sideload:
+                self._switch_module(0)
+                self._adb_tab.load_dropped_zip(files[0])
+                self._append_log(f"[INFO] Loaded ZIP into ADB Sideload: {paths[0].name}\n", "info")
+            elif clicked == btn_payload:
+                self._switch_module(4)
+                self._rom_tools_tab.load_dropped_payload(files[0])
+                self._append_log(f"[INFO] Loaded OTA ZIP into Payload Dumper: {paths[0].name}\n", "info")
         else:
             self._switch_module(0)
             self._adb_tab.load_dropped_push(files[0])
@@ -309,6 +385,7 @@ class MainWindow(QMainWindow):
         dlg.exec()
         self._bin.refresh()
         self._refresh_binary_badge()
+        self._rom_tools_tab.refresh_binary_paths()
         self._monitor.set_paused(False)
         if dlg.updated:
             self._append_log("[OK] Local binaries updated and reloaded.\n", "ok")
@@ -405,6 +482,15 @@ class MainWindow(QMainWindow):
         final = self._prepend_serial("adb", args)
         self._runner.run(self._bin.adb, final, output_file=dest)
 
+    def _run_tool(
+        self,
+        executable: str | None,
+        args: list[str],
+        working_dir: Path | None = None,
+        display_label: str = "",
+    ) -> None:
+        self._runner.run(executable, args, display_label=display_label, working_dir=working_dir)
+
     def _run_powershell(self, script: str, label: str) -> None:
         ps_exe = shutil.which("powershell.exe") or "powershell.exe"
         self._runner.run(ps_exe, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], display_label=label)
@@ -485,6 +571,8 @@ class MainWindow(QMainWindow):
         self._console.ensureCursorVisible()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self._logcat_tab.shutdown()
+        self._rom_tools_tab.shutdown()
         self._monitor.stop()
         self._monitor.wait(2000)
         self._runner.shutdown()

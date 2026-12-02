@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Callable
 from pathlib import Path
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -20,8 +23,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.binaries import format_cmd
+from core.binaries import BASE_DIR, format_cmd
 from ui.common import Card, make_file_picker, make_scroll_page
+
+PROFILES_DIR = BASE_DIR / "profiles"
 
 COMMON_PARTITIONS = [
     "boot",
@@ -96,6 +101,46 @@ def _guess_partition_from_filename(path: str) -> str | None:
     return None
 
 
+def _build_flash_args_from_spec(
+    partition: str,
+    slot_mode: str,
+    image_path: str,
+    disable_verity: bool,
+    disable_verification: bool,
+) -> tuple[list[str], str]:
+    raw_part = partition.strip() or "<partition>"
+    clean_base = _strip_slot_suffix(raw_part)
+    is_non_slotted = clean_base.lower() in NON_SLOTTED_PARTITIONS
+    is_vbmeta = clean_base.lower().startswith("vbmeta")
+
+    args: list[str] = []
+    target_part = raw_part
+
+    if not is_non_slotted:
+        if slot_mode == SLOT_MODES[1]:
+            target_part = f"{clean_base}_a"
+        elif slot_mode == SLOT_MODES[2]:
+            target_part = f"{clean_base}_b"
+        elif slot_mode == SLOT_MODES[3]:
+            args.append("--slot=all")
+            target_part = clean_base
+
+    if is_vbmeta:
+        if disable_verity:
+            args.append("--disable-verity")
+        if disable_verification:
+            args.append("--disable-verification")
+
+    img = image_path.strip() or "<image.img>"
+    args.extend(["flash", target_part, img])
+    return args, target_part
+
+
+def _sanitize_profile_filename(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name.strip()).strip("._")
+    return cleaned or "profile"
+
+
 class FastbootTab(QWidget):
     def __init__(
         self,
@@ -118,6 +163,8 @@ class FastbootTab(QWidget):
         self._tabs.addTab(self._build_controls_tab(), "Controls / Dynamic")
         self._tabs.addTab(self._build_danger_tab(), "Wipe / Bootloader")
         root.addWidget(self._tabs)
+
+        self._refresh_profile_list()
 
     def load_dropped_image(self, path: str) -> str | None:
         self._tabs.setCurrentIndex(0)
@@ -216,10 +263,54 @@ class FastbootTab(QWidget):
         layout.setContentsMargins(2, 6, 6, 8)
         layout.setSpacing(10)
 
+        prof_card = Card("Saved Flash Profiles (profiles/*.json)")
+        p_row1 = QHBoxLayout()
+        p_row1.addWidget(QLabel("Profile:"))
+        self._profile_combo = QComboBox()
+        self._profile_combo.setMinimumWidth(220)
+        btn_load_prof = QPushButton("Load Profile")
+        btn_load_prof.setObjectName("PrimaryBtn")
+        btn_load_prof.clicked.connect(self._load_profile)
+
+        btn_del_prof = QPushButton("Delete Profile")
+        btn_del_prof.setObjectName("DangerBtn")
+        btn_del_prof.clicked.connect(self._delete_profile)
+
+        btn_reload_list = QPushButton("Reload List")
+        btn_reload_list.clicked.connect(self._refresh_profile_list)
+
+        p_row1.addWidget(self._profile_combo, 1)
+        p_row1.addWidget(btn_load_prof)
+        p_row1.addWidget(btn_del_prof)
+        p_row1.addWidget(btn_reload_list)
+        prof_card.body.addLayout(p_row1)
+
+        p_row2 = QHBoxLayout()
+        p_row2.addWidget(QLabel("Name:"))
+        self._profile_name = QLineEdit()
+        self._profile_name.setPlaceholderText("e.g. Pixel_Stock_Flash")
+        self._profile_name.setAcceptDrops(False)
+
+        p_row2.addWidget(self._profile_name, 1)
+        p_row2.addWidget(QLabel("Device:"))
+        self._profile_device = QLineEdit()
+        self._profile_device.setPlaceholderText("Optional codename (e.g. cheetah)")
+        self._profile_device.setAcceptDrops(False)
+        self._profile_device.setMaximumWidth(210)
+
+        btn_save_prof = QPushButton("Save Profile")
+        btn_save_prof.setObjectName("AccentBtn")
+        btn_save_prof.clicked.connect(self._save_profile)
+
+        p_row2.addWidget(self._profile_device)
+        p_row2.addWidget(btn_save_prof)
+        prof_card.body.addLayout(p_row2)
+        layout.addWidget(prof_card)
+
         card = Card("Batch Port Flash Queue")
 
-        self._batch_table = QTableWidget(0, 3)
-        self._batch_table.setHorizontalHeaderLabels(["Target", "Image File", "Exact Command"])
+        self._batch_table = QTableWidget(0, 4)
+        self._batch_table.setHorizontalHeaderLabels(["Status", "Target", "Image File", "Exact Command"])
         self._batch_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._batch_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._batch_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -229,7 +320,8 @@ class FastbootTab(QWidget):
         hdr = self._batch_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         card.body.addWidget(self._batch_table)
 
         opt_row = QHBoxLayout()
@@ -417,33 +509,13 @@ class FastbootTab(QWidget):
         self._update_preview()
 
     def _build_flash_args(self) -> tuple[list[str], str]:
-        raw_part = self._part_combo.currentText().strip() or "<partition>"
-        clean_base = _strip_slot_suffix(raw_part)
-        is_non_slotted = clean_base.lower() in NON_SLOTTED_PARTITIONS
-        is_vbmeta = clean_base.lower().startswith("vbmeta")
-
-        args: list[str] = []
-        target_part = raw_part
-
-        if not is_non_slotted:
-            slot_idx = self._slot_combo.currentIndex()
-            if slot_idx == 1:
-                target_part = f"{clean_base}_a"
-            elif slot_idx == 2:
-                target_part = f"{clean_base}_b"
-            elif slot_idx == 3:
-                args.append("--slot=all")
-                target_part = clean_base
-
-        if is_vbmeta:
-            if self._chk_verity.isChecked():
-                args.append("--disable-verity")
-            if self._chk_verif.isChecked():
-                args.append("--disable-verification")
-
-        img = self._img_path.text().strip() or "<image.img>"
-        args.extend(["flash", target_part, img])
-        return args, target_part
+        return _build_flash_args_from_spec(
+            self._part_combo.currentText(),
+            self._slot_combo.currentText(),
+            self._img_path.text(),
+            self._chk_verity.isChecked(),
+            self._chk_verif.isChecked(),
+        )
 
     def _update_preview(self) -> None:
         args, _ = self._build_flash_args()
@@ -486,21 +558,47 @@ class FastbootTab(QWidget):
             return
         self._run_fb(["boot", img])
 
+    def _make_batch_entry(
+        self,
+        partition: str,
+        slot_mode: str,
+        image_path: str,
+        disable_verity: bool,
+        disable_verification: bool,
+    ) -> dict[str, object]:
+        args, target_part = _build_flash_args_from_spec(
+            partition,
+            slot_mode,
+            image_path,
+            disable_verity,
+            disable_verification,
+        )
+        return {
+            "partition": partition.strip(),
+            "slot_mode": slot_mode,
+            "image_path": image_path.strip(),
+            "disable_verity": bool(disable_verity),
+            "disable_verification": bool(disable_verification),
+            "target": target_part,
+            "base": _strip_slot_suffix(partition.strip()).lower(),
+            "img_name": Path(image_path.strip()).name if image_path.strip() else "<missing>",
+            "args": args,
+        }
+
     def _add_current_to_batch(self) -> None:
         part = self._part_combo.currentText().strip()
         img = self._img_path.text().strip()
         if not part or not img or not Path(img).is_file():
             QMessageBox.information(self, "Missing Input", "Select a valid partition and image file to queue.")
             return
-        args, target_part = self._build_flash_args()
-        self._batch_items.append(
-            {
-                "target": target_part,
-                "base": _strip_slot_suffix(part).lower(),
-                "img_name": Path(img).name,
-                "args": args,
-            }
+        entry = self._make_batch_entry(
+            part,
+            self._slot_combo.currentText(),
+            img,
+            self._chk_verity.isChecked(),
+            self._chk_verif.isChecked(),
         )
+        self._batch_items.append(entry)
         self._refresh_batch_table()
 
     def _refresh_batch_table(self) -> None:
@@ -508,9 +606,180 @@ class FastbootTab(QWidget):
         for row, item in enumerate(self._batch_items):
             args = item["args"]
             assert isinstance(args, list)
-            self._batch_table.setItem(row, 0, QTableWidgetItem(str(item["target"])))
-            self._batch_table.setItem(row, 1, QTableWidgetItem(str(item["img_name"])))
-            self._batch_table.setItem(row, 2, QTableWidgetItem(format_cmd("fastboot", args)))
+            img_path = str(item.get("image_path", ""))
+            exists = bool(img_path) and Path(img_path).is_file()
+
+            status_item = QTableWidgetItem("READY" if exists else "MISSING")
+            status_item.setForeground(QColor("#34D399" if exists else "#F87171"))
+
+            target_item = QTableWidgetItem(str(item["target"]))
+            img_label = str(item["img_name"]) if exists else f"[MISSING] {item['img_name']}"
+            img_item = QTableWidgetItem(img_label)
+            img_item.setToolTip(img_path)
+            cmd_item = QTableWidgetItem(format_cmd("fastboot", args))
+            cmd_item.setToolTip(img_path)
+
+            cells = (status_item, target_item, img_item, cmd_item)
+            for col, cell in enumerate(cells):
+                if not exists:
+                    cell.setBackground(QColor("#2A1219"))
+                    if col > 0:
+                        cell.setForeground(QColor("#FCA5A5"))
+                self._batch_table.setItem(row, col, cell)
+
+    def _missing_batch_paths(self) -> list[str]:
+        missing: list[str] = []
+        for item in self._batch_items:
+            p = str(item.get("image_path", ""))
+            if not p or not Path(p).is_file():
+                missing.append(f"{item.get('target', '?')}: {p or '(empty)'}")
+        return missing
+
+    def _refresh_profile_list(self) -> None:
+        current_file = self._profile_combo.currentData() if hasattr(self, "_profile_combo") else None
+        self._profile_combo.blockSignals(True)
+        self._profile_combo.clear()
+        if PROFILES_DIR.is_dir():
+            files = sorted(PROFILES_DIR.glob("*.json"), key=lambda p: p.name.lower())
+            for f in files:
+                label = f.stem
+                try:
+                    data = json.loads(f.read_text(encoding="utf-8"))
+                    prof_name = str(data.get("name", "")).strip() or f.stem
+                    dev = str(data.get("device", "")).strip()
+                    label = f"{prof_name} ({dev})" if dev else prof_name
+                except (OSError, ValueError):
+                    pass
+                self._profile_combo.addItem(label, str(f))
+        if self._profile_combo.count() == 0:
+            self._profile_combo.addItem("No saved profiles", "")
+        elif current_file:
+            idx = self._profile_combo.findData(current_file)
+            if idx >= 0:
+                self._profile_combo.setCurrentIndex(idx)
+        self._profile_combo.blockSignals(False)
+
+    def _save_profile(self) -> None:
+        if not self._batch_items:
+            QMessageBox.information(self, "Empty Queue", "Add at least one item to the Batch Flash Queue first.")
+            return
+        name = self._profile_name.text().strip()
+        if not name:
+            QMessageBox.information(self, "Missing Profile Name", "Enter a profile name before saving.")
+            return
+
+        PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+        stem = _sanitize_profile_filename(name)
+        dest = PROFILES_DIR / f"{stem}.json"
+        if dest.exists():
+            reply = QMessageBox.question(
+                self,
+                "Overwrite Profile",
+                f"Profile file '{dest.name}' already exists.\n\nOverwrite it?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+
+        payload = {
+            "name": name,
+            "device": self._profile_device.text().strip(),
+            "reboot_after": self._chk_batch_reboot.isChecked(),
+            "items": [
+                {
+                    "partition": item["partition"],
+                    "slot_mode": item["slot_mode"],
+                    "image_path": item["image_path"],
+                    "disable_verity": bool(item["disable_verity"]),
+                    "disable_verification": bool(item["disable_verification"]),
+                }
+                for item in self._batch_items
+            ],
+        }
+        dest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        self._refresh_profile_list()
+        idx = self._profile_combo.findData(str(dest))
+        if idx >= 0:
+            self._profile_combo.setCurrentIndex(idx)
+        QMessageBox.information(self, "Profile Saved", f"Saved flash profile to:\n{dest}")
+
+    def _load_profile(self, profile_path: Path | None = None) -> None:
+        if profile_path is None:
+            raw = str(self._profile_combo.currentData() or "").strip()
+            if not raw:
+                QMessageBox.information(self, "No Profile Selected", "Select a saved profile to load.")
+                return
+            profile_path = Path(raw)
+
+        if not profile_path.is_file():
+            QMessageBox.warning(self, "Profile Not Found", f"Profile file no longer exists:\n{profile_path}")
+            self._refresh_profile_list()
+            return
+
+        try:
+            data = json.loads(profile_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Invalid Profile", f"Failed to parse {profile_path.name}:\n\n{exc}")
+            return
+
+        items_raw = data.get("items")
+        if not isinstance(items_raw, list):
+            QMessageBox.critical(self, "Invalid Profile", "Profile JSON is missing a valid 'items' list.")
+            return
+
+        loaded: list[dict[str, object]] = []
+        for entry in items_raw:
+            if not isinstance(entry, dict):
+                continue
+            slot_mode = str(entry.get("slot_mode", SLOT_MODES[0]))
+            if slot_mode not in SLOT_MODES:
+                slot_mode = SLOT_MODES[0]
+            loaded.append(
+                self._make_batch_entry(
+                    str(entry.get("partition", "")),
+                    slot_mode,
+                    str(entry.get("image_path", "")),
+                    bool(entry.get("disable_verity", False)),
+                    bool(entry.get("disable_verification", False)),
+                )
+            )
+
+        self._batch_items = loaded
+        self._profile_name.setText(str(data.get("name", profile_path.stem)))
+        self._profile_device.setText(str(data.get("device", "")))
+        self._chk_batch_reboot.setChecked(bool(data.get("reboot_after", False)))
+        self._refresh_batch_table()
+
+        missing = self._missing_batch_paths()
+        if missing:
+            QMessageBox.warning(
+                self,
+                "Missing Profile Image(s)",
+                "Profile loaded, but the following image file(s) are missing on disk and flagged in red.\n"
+                "Execution is blocked until those rows are removed or replaced:\n\n" + "\n".join(missing),
+            )
+
+    def _delete_profile(self) -> None:
+        raw = str(self._profile_combo.currentData() or "").strip()
+        if not raw:
+            QMessageBox.information(self, "No Profile Selected", "Select a saved profile to delete.")
+            return
+        path = Path(raw)
+        if not path.is_file():
+            self._refresh_profile_list()
+            return
+
+        reply = QMessageBox.warning(
+            self,
+            "Delete Flash Profile",
+            f"Permanently delete saved profile '{path.name}'?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            path.unlink(missing_ok=True)
+            self._refresh_profile_list()
 
     def _move_batch(self, delta: int) -> None:
         row = self._batch_table.currentRow()
@@ -534,6 +803,17 @@ class FastbootTab(QWidget):
     def _run_batch(self) -> None:
         if not self._batch_items:
             QMessageBox.information(self, "Empty Queue", "Add partitions from the Flash / Boot tab first.")
+            return
+
+        missing = self._missing_batch_paths()
+        if missing:
+            self._refresh_batch_table()
+            QMessageBox.critical(
+                self,
+                "Missing Image Files",
+                "Cannot run batch queue because one or more image files do not exist on disk:\n\n"
+                + "\n".join(missing),
+            )
             return
 
         cmds: list[list[str]] = []

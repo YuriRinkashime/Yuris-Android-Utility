@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import BinaryIO
 from PySide6.QtCore import QObject, QProcess, Signal
 
-from core.binaries import Binaries, format_cmd
+from core.binaries import BASE_DIR, Binaries, format_cmd
 
 
 @dataclass(frozen=True)
@@ -15,6 +15,7 @@ class CommandJob:
     args: list[str]
     output_file: Path | None = None
     display_label: str = ""
+    working_dir: Path | None = None
 
 
 class CommandRunner(QObject):
@@ -51,8 +52,9 @@ class CommandRunner(QObject):
         args: list[str],
         output_file: Path | None = None,
         display_label: str = "",
+        working_dir: Path | None = None,
     ) -> bool:
-        return self.run_queue([CommandJob(executable, args, output_file, display_label)])
+        return self.run_queue([CommandJob(executable, args, output_file, display_label, working_dir)])
 
     def run_queue(self, jobs: list[CommandJob]) -> bool:
         if not jobs:
@@ -98,6 +100,7 @@ class CommandRunner(QObject):
         shown = job.display_label or format_cmd(Path(job.executable).name, job.args)
         self.log_chunk.emit(f"{prefix}$ {shown}\n", "cmd")
         self._proc.setProcessEnvironment(self._bin.process_env())
+        self._proc.setWorkingDirectory(str(job.working_dir) if job.working_dir else str(BASE_DIR))
         self._proc.start(job.executable, job.args)
 
     def abort(self) -> None:

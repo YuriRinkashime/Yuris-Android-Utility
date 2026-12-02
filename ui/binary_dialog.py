@@ -26,16 +26,17 @@ class BinaryManagerDialog(QDialog):
         self.updated = False
 
         self.setWindowTitle("Binary Manager — Yuri's Android Utility")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(540)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(12)
 
         intro = QLabel(
-            "Required binaries (adb, fastboot, scrcpy) were not all found in bin/.\nSelect a version profile to download and extract automatically:"
+            "Required binaries (adb, fastboot, scrcpy) were not all found in bin/.\n"
+            "Select a version profile to download and extract automatically:"
             if first_launch
-            else "Download or update local binaries inside bin/platform-tools/ and bin/scrcpy/:"
+            else "Download or update local binaries inside bin/platform-tools/, bin/scrcpy/, and optional bin/tools/:"
         )
         intro.setWordWrap(True)
         root.addWidget(intro)
@@ -50,7 +51,9 @@ class BinaryManagerDialog(QDialog):
         prof_card.body.addWidget(self._rb_latest)
         prof_card.body.addWidget(self._rb_pinned)
 
-        note = QLabel("Note: Google only hosts a rolling latest Platform-Tools URL; scrcpy supports pinned vs latest.")
+        note = QLabel(
+            "Note: Google hosts a rolling latest Platform-Tools URL; payload-dumper-go fetches the latest GitHub release."
+        )
         note.setObjectName("MutedLabel")
         note.setWordWrap(True)
         prof_card.body.addWidget(note)
@@ -62,8 +65,11 @@ class BinaryManagerDialog(QDialog):
         self._chk_pt.setChecked(True)
         self._chk_sc = QCheckBox("scrcpy (Win64 screen mirror + audio + virtual display)")
         self._chk_sc.setChecked(True)
+        self._chk_payload = QCheckBox("payload-dumper-go (Optional — OTA payload.bin extractor for ROM Tools)")
+        self._chk_payload.setChecked(False)
         comp_card.body.addWidget(self._chk_pt)
         comp_card.body.addWidget(self._chk_sc)
+        comp_card.body.addWidget(self._chk_payload)
         root.addWidget(comp_card)
 
         self._status = QLabel("Ready.")
@@ -74,7 +80,7 @@ class BinaryManagerDialog(QDialog):
         root.addWidget(self._progress)
 
         btns = QHBoxLayout()
-        self._btn_dl = QPushButton("Download & Install")
+        self._btn_dl = QPushButton("Download / Install")
         self._btn_dl.setObjectName("PrimaryBtn")
         self._btn_dl.clicked.connect(self._start_download)
 
@@ -87,7 +93,7 @@ class BinaryManagerDialog(QDialog):
         root.addLayout(btns)
 
     def _start_download(self) -> None:
-        if not self._chk_pt.isChecked() and not self._chk_sc.isChecked():
+        if not (self._chk_pt.isChecked() or self._chk_sc.isChecked() or self._chk_payload.isChecked()):
             QMessageBox.information(self, "Nothing Selected", "Select at least one component.")
             return
 
@@ -96,7 +102,12 @@ class BinaryManagerDialog(QDialog):
         self._btn_close.setEnabled(False)
         self._progress.setValue(0)
 
-        self._worker = BinaryDownloadWorker(mode, self._chk_pt.isChecked(), self._chk_sc.isChecked())
+        self._worker = BinaryDownloadWorker(
+            mode,
+            install_pt=self._chk_pt.isChecked(),
+            install_scrcpy=self._chk_sc.isChecked(),
+            install_payload_dumper=self._chk_payload.isChecked(),
+        )
         self._worker.status_changed.connect(self._status.setText)
         self._worker.progress_changed.connect(self._progress.setValue)
         self._worker.finished_ok.connect(self._on_ok)

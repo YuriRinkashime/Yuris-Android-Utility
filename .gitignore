@@ -8,6 +8,7 @@ __pycache__/
 # Local downloaded binaries & runtime output
 bin/
 logs/
+profiles/
 pulls/
 recordings/
 *.zip

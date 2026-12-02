@@ -43,15 +43,20 @@ class Binaries:
     def __init__(self) -> None:
         self.platform_tools_dir: Path = BIN_DIR / "platform-tools"
         self.scrcpy_dir: Path = BIN_DIR / "scrcpy"
+        self.tools_dir: Path = BIN_DIR / "tools"
         self.adb: str | None = None
         self.fastboot: str | None = None
         self.scrcpy: str | None = None
+        self.payload_dumper: str | None = None
+        self.magiskboot: str | None = None
         self.refresh()
 
     def refresh(self) -> None:
         self.adb = _resolve(self.platform_tools_dir / f"adb{EXT}", "adb")
         self.fastboot = _resolve(self.platform_tools_dir / f"fastboot{EXT}", "fastboot")
         self.scrcpy = _resolve(self.scrcpy_dir / f"scrcpy{EXT}", "scrcpy")
+        self.payload_dumper = _resolve(self.tools_dir / f"payload-dumper-go{EXT}", "payload-dumper-go")
+        self.magiskboot = _resolve(self.tools_dir / f"magiskboot{EXT}", "magiskboot")
 
     def has_local_bundles(self) -> bool:
         return (
@@ -65,7 +70,7 @@ class Binaries:
 
     def extra_path_entries(self) -> list[str]:
         entries: list[str] = []
-        for folder in (self.platform_tools_dir, self.scrcpy_dir):
+        for folder in (self.platform_tools_dir, self.scrcpy_dir, self.tools_dir):
             if folder.is_dir():
                 entries.append(str(folder))
         return entries

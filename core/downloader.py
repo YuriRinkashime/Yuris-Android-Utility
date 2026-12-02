@@ -4,6 +4,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import urllib.request
 import zipfile
@@ -12,12 +13,13 @@ from PySide6.QtCore import QThread, Signal
 
 from core.binaries import BIN_DIR
 
-USER_AGENT = "YurisAndroidUtility/3.0"
+USER_AGENT = "YurisAndroidUtility/3.1"
 PLATFORM_TOOLS_WIN_URL = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
 SCRCPY_LATEST_API = "https://api.github.com/repos/Genymobile/scrcpy/releases/latest"
 SCRCPY_PINNED_TAG = "v5.0.1"
 SCRCPY_PINNED_URL = "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-win64-v5.0.1.zip"
 SCRCPY_PINNED_SHA256 = "b12a2c4ee8be317422451fc7dcf8ee20a71b5ea7ef9ad73ddd825a25316227a5"
+PAYLOAD_DUMPER_LATEST_API = "https://api.github.com/repos/ssut/payload-dumper-go/releases/latest"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -31,6 +33,25 @@ def _fetch_latest_scrcpy_win64() -> tuple[str, str]:
         if name.startswith("scrcpy-win64-") and name.endswith(".zip"):
             return tag, str(asset["browser_download_url"])
     raise RuntimeError("Could not find scrcpy-win64-*.zip in latest GitHub release.")
+
+
+def _fetch_latest_payload_dumper_win64() -> tuple[str, str, str]:
+    req = urllib.request.Request(PAYLOAD_DUMPER_LATEST_API, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    tag = str(payload.get("tag_name", "latest"))
+    assets = payload.get("assets", [])
+
+    # Prefer baseline windows_amd64 archive over avx2 for broad CPU compatibility
+    for allow_avx2 in (False, True):
+        for asset in assets:
+            name = str(asset.get("name", ""))
+            low = name.lower()
+            if "windows_amd64" in low and low.endswith((".tar.gz", ".zip")):
+                if not allow_avx2 and "avx2" in low:
+                    continue
+                return tag, name, str(asset["browser_download_url"])
+    raise RuntimeError("Could not find a Windows x64 asset in latest payload-dumper-go GitHub release.")
 
 
 def _safe_extract_flat(zip_path: Path, dest_dir: Path) -> None:
@@ -58,23 +79,73 @@ def _safe_extract_flat(zip_path: Path, dest_dir: Path) -> None:
                 shutil.copyfileobj(src, dst)
 
 
+def _safe_extract_tool_binary(archive_path: Path, dest_dir: Path, exe_name: str) -> Path:
+    """Extracts a single executable into dest_dir without deleting sibling tools."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest_dir.resolve()
+    target = (dest_dir / exe_name).resolve()
+    if not target.is_relative_to(dest_resolved):
+        raise RuntimeError(f"Blocked unsafe target path: {target}")
+
+    low_name = archive_path.name.lower()
+    if low_name.endswith(".tar.gz") or low_name.endswith(".tgz"):
+        with tarfile.open(archive_path, "r:gz") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                if Path(member.name).name.lower() == exe_name.lower():
+                    src = tf.extractfile(member)
+                    if src is None:
+                        continue
+                    with src, target.open("wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    return target
+    elif low_name.endswith(".zip"):
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            for member in zf.infolist():
+                if member.is_dir():
+                    continue
+                if Path(member.filename).name.lower() == exe_name.lower():
+                    with zf.open(member, "r") as src, target.open("wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    return target
+    else:
+        raise RuntimeError(f"Unsupported archive format: {archive_path.name}")
+
+    raise RuntimeError(f"Could not find {exe_name} inside {archive_path.name}.")
+
+
 class BinaryDownloadWorker(QThread):
     status_changed = Signal(str)
     progress_changed = Signal(int)
     finished_ok = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, mode: str, install_pt: bool = True, install_scrcpy: bool = True) -> None:
+    def __init__(
+        self,
+        mode: str,
+        install_pt: bool = True,
+        install_scrcpy: bool = True,
+        install_payload_dumper: bool = False,
+    ) -> None:
         super().__init__()
         self._mode = mode  # "latest" | "pinned"
         self._install_pt = install_pt
         self._install_scrcpy = install_scrcpy
+        self._install_payload_dumper = install_payload_dumper
 
     def _stop_running_adb(self) -> None:
         adb_exe = BIN_DIR / "platform-tools" / "adb.exe"
         if adb_exe.is_file():
             try:
-                subprocess.run([str(adb_exe), "kill-server"], timeout=3, creationflags=NO_WINDOW)
+                subprocess.run(
+                    [str(adb_exe), "kill-server"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                    creationflags=NO_WINDOW,
+                )
             except (OSError, subprocess.SubprocessError):
                 pass
 
@@ -107,9 +178,14 @@ class BinaryDownloadWorker(QThread):
 
     def run(self) -> None:
         try:
-            self._stop_running_adb()
+            if self._install_pt:
+                self._stop_running_adb()
             BIN_DIR.mkdir(parents=True, exist_ok=True)
             summary: list[str] = []
+
+            steps = sum((self._install_pt, self._install_scrcpy, self._install_payload_dumper))
+            span = max(1, 95 // max(1, steps))
+            pct_cursor = 0
 
             with tempfile.TemporaryDirectory(prefix="yau_dl_") as tmp:
                 tmp_dir = Path(tmp)
@@ -117,10 +193,11 @@ class BinaryDownloadWorker(QThread):
                 if self._install_pt:
                     self.status_changed.emit("Downloading Google Platform-Tools (Windows)...")
                     pt_zip = tmp_dir / "platform-tools.zip"
-                    self._download(PLATFORM_TOOLS_WIN_URL, pt_zip, "Platform-Tools", 0, 45)
+                    self._download(PLATFORM_TOOLS_WIN_URL, pt_zip, "Platform-Tools", pct_cursor, span)
                     self.status_changed.emit("Extracting Platform-Tools into bin/platform-tools/...")
                     _safe_extract_flat(pt_zip, BIN_DIR / "platform-tools")
                     summary.append("Platform-Tools (Official Latest)")
+                    pct_cursor += span
 
                 if self._install_scrcpy:
                     if self._mode == "pinned":
@@ -131,13 +208,23 @@ class BinaryDownloadWorker(QThread):
                         expected_sha = ""
 
                     sc_zip = tmp_dir / f"scrcpy-{tag}.zip"
-                    self._download(url, sc_zip, f"scrcpy {tag}", 50, 42)
+                    self._download(url, sc_zip, f"scrcpy {tag}", pct_cursor, span)
                     if expected_sha:
                         self.status_changed.emit("Verifying SHA-256 checksum...")
                         self._verify_sha256(sc_zip, expected_sha)
                     self.status_changed.emit(f"Extracting scrcpy {tag} into bin/scrcpy/...")
                     _safe_extract_flat(sc_zip, BIN_DIR / "scrcpy")
                     summary.append(f"scrcpy {tag}")
+                    pct_cursor += span
+
+                if self._install_payload_dumper:
+                    self.status_changed.emit("Checking latest payload-dumper-go release on GitHub...")
+                    tag, asset_name, url = _fetch_latest_payload_dumper_win64()
+                    pd_archive = tmp_dir / asset_name
+                    self._download(url, pd_archive, f"payload-dumper-go {tag}", pct_cursor, span)
+                    self.status_changed.emit(f"Extracting payload-dumper-go {tag} into bin/tools/...")
+                    _safe_extract_tool_binary(pd_archive, BIN_DIR / "tools", "payload-dumper-go.exe")
+                    summary.append(f"payload-dumper-go {tag}")
 
             self.progress_changed.emit(100)
             self.finished_ok.emit("Installed: " + ", ".join(summary))
