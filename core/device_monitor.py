@@ -110,7 +110,7 @@ class DeviceMonitor(QThread):
 
     def _ensure_adb_server(self) -> tuple[bool, str]:
         if not self._bin.adb:
-            return False, "adb binary not found (open Binary Manager to install)."
+            return False, "adb binary not found (open Binaries / Setup to install)."
         try:
             proc = subprocess.run(
                 [self._bin.adb, "start-server"],

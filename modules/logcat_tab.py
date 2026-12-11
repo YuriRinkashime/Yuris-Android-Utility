@@ -296,7 +296,7 @@ class LogcatTab(QWidget):
 
     def _start_stream(self) -> None:
         if not self._bin.adb:
-            QMessageBox.information(self, "Missing ADB", "adb binary not found. Open Binary Manager to install.")
+            QMessageBox.information(self, "Missing ADB", "adb binary not found. Open Binaries / Setup to install.")
             return
         if self._proc.state() != QProcess.ProcessState.NotRunning:
             return

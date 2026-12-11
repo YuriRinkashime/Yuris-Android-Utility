@@ -33,6 +33,7 @@ def main() -> None:
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
         "--name", name, "--icon", str(ROOT / "assets" / "app_icon.ico"),
         "--add-data", f"{ROOT / 'assets' / 'app_icon.png'}:assets",
+        "--add-data", f"{ROOT / 'assets' / 'checkbox-check.png'}:assets",
         "--distpath", str(dist), "--workpath", str(work), "--specpath", str(work),
     ]
     for module in EXCLUDED_QT_MODULES:

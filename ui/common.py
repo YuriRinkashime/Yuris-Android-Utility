@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtCore import QDir, QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -14,6 +14,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from core.binaries import RESOURCE_DIR
+
+QDir.addSearchPath("yau-assets", str(RESOURCE_DIR / "assets"))
 
 DARK_QSS = """
 QMainWindow, QWidget#CentralRoot, QWidget#PageBody, QDialog, QMessageBox {
@@ -288,8 +292,34 @@ QListWidget#PkgList::item:selected {
     background-color: #142842;
     color: #38BDF8;
 }
-QCheckBox {
-    spacing: 7px;
+QRadioButton, QCheckBox {
+    spacing: 8px;
+}
+QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+}
+QRadioButton::indicator:unchecked {
+    border: 1px solid #475569;
+    background-color: #0A0E16;
+}
+QRadioButton::indicator:unchecked:hover {
+    border-color: #38BDF8;
+}
+QRadioButton::indicator:checked {
+    width: 10px;
+    height: 10px;
+    border: 4px solid #2563EB;
+    background-color: #E0F2FE;
+    border-radius: 9px;
+}
+QRadioButton::indicator:disabled {
+    border-color: #334155;
+    background-color: #172030;
+}
+QRadioButton::indicator:checked:disabled {
+    background-color: #94A3B8;
 }
 QCheckBox::indicator {
     width: 15px;
@@ -302,15 +332,51 @@ QCheckBox::indicator:hover {
     border-color: #38BDF8;
 }
 QCheckBox::indicator:checked {
-    background-color: #0284C7;
+    image: url(yau-assets:checkbox-check.png);
+    background-color: #2563EB;
     border-color: #38BDF8;
 }
 QCheckBox::indicator:disabled {
     background-color: #0C1018;
     border-color: #1E293B;
 }
+QCheckBox::indicator:checked:disabled {
+    background-color: #334155;
+    border-color: #475569;
+}
 QCheckBox:disabled {
     color: #475569;
+}
+QLabel#WizardTitle {
+    color: #F1F5F9;
+    font-size: 24px;
+    font-weight: 700;
+}
+QLabel#WizardStep, QLabel#WizardBadge {
+    color: #94A3B8;
+    background: #111827;
+    border: 1px solid #25334A;
+    border-radius: 10px;
+    padding: 6px 9px;
+    font-weight: 600;
+}
+QLabel#WizardStep[active="true"], QLabel#WizardBadge[next="true"] {
+    color: #E0F2FE;
+    background: #132A45;
+    border-color: #38BDF8;
+}
+QRadioButton#ProfileOption {
+    background: #0D1524;
+    border: 1px solid #25334A;
+    border-radius: 9px;
+    padding: 12px;
+}
+QRadioButton#ProfileOption:hover, QRadioButton#ProfileOption:focus {
+    border-color: #38BDF8;
+}
+QRadioButton#ProfileOption:checked {
+    background: #132341;
+    border-color: #3B82F6;
 }
 QProgressBar {
     background-color: #0A0E16;

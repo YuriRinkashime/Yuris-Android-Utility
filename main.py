@@ -44,10 +44,10 @@ from modules.fastboot_tab import FastbootTab
 from modules.logcat_tab import LogcatTab
 from modules.rom_tools_tab import RomToolsTab
 from modules.scrcpy_tab import ScrcpyTab
-from ui.binary_dialog import BinaryManagerDialog
 from ui.common import DARK_QSS, DropOverlay, ToastBanner
 from ui.icons import navigation_icon
-from ui.update_dialog import UpdateDialog
+from ui.setup_wizard import SetupWizard
+from ui.update_dialog import UpdateWizard
 from ui.win_dwm import apply_title_bar
 
 LOG_COLORS = {
@@ -81,7 +81,7 @@ class MainWindow(QMainWindow):
         self._devices: list[DeviceInfo] = []
         self._settings = Settings.load()
         self._update_check: UpdateCheckWorker | None = None
-        self._update_dialog: UpdateDialog | None = None
+        self._update_dialog: UpdateWizard | None = None
         self._manual_update = False
         self._deferred_release: Release | None = None
         self._managing_binaries = False
@@ -97,9 +97,8 @@ class MainWindow(QMainWindow):
             return
         self._monitor.start()
 
-        # Prompt Binary Manager on first launch if any binary is missing
-        if self._bin.missing():
-            QTimer.singleShot(250, self, lambda: self._open_binary_manager(first_launch=True))
+        if not self._settings.setup_completed or self._bin.missing():
+            QTimer.singleShot(250, self, self._open_setup)
         QTimer.singleShot(1500, self, self._startup_update_check)
 
     def _build_ui(self) -> None:
@@ -195,7 +194,7 @@ class MainWindow(QMainWindow):
             self._run_tool,
             self._run_adb,
             self._run_adb_queue,
-            lambda: self._open_binary_manager(first_launch=False),
+            self._open_setup,
             self._append_log,
         )
         self._extras_tab = ExtrasTab(self._run_adb, self._run_adb_to_file, self._run_adb_queue)
@@ -223,10 +222,10 @@ class MainWindow(QMainWindow):
         self._nav_buttons[0].setChecked(True)
         side_layout.addStretch(1)
 
-        self._bin_btn = QPushButton("● BINARIES")
+        self._bin_btn = QPushButton("Binaries / Setup")
         self._bin_btn.setObjectName("BinStatusBtn")
         self._bin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._bin_btn.clicked.connect(lambda _=False: self._open_binary_manager(first_launch=False))
+        self._bin_btn.clicked.connect(self._open_setup)
         side_layout.addWidget(self._bin_btn)
         self._update_btn = QPushButton("Check Updates")
         self._update_btn.setObjectName("BinStatusBtn")
@@ -393,7 +392,7 @@ class MainWindow(QMainWindow):
             self.close()
 
     def _open_update_dialog(self, release: Release | None, *, check_error: str = "") -> None:
-        dialog = UpdateDialog(self._settings, release, self, check_error=check_error)
+        dialog = UpdateWizard(self._settings, release, self, check_error=check_error)
         self._update_dialog = dialog
         dialog.finished.connect(self._update_dialog_finished)
         dialog.restart_requested.connect(self.close)
@@ -501,23 +500,19 @@ class MainWindow(QMainWindow):
             self._adb_tab.load_dropped_push(files[0])
             self._append_log(f"[INFO] Loaded file into ADB Push: {paths[0].name}\n", "info")
 
-    # Binary Manager
     def _refresh_binary_badge(self) -> None:
         missing = self._bin.missing()
-        if not missing:
-            self._bin_btn.setText("● BINARIES READY  (Manage)")
-            self._bin_btn.setStyleSheet("color: #34D399;")
-        else:
-            self._bin_btn.setText(f"● MISSING: {', '.join(missing)}")
-            self._bin_btn.setStyleSheet("color: #F87171;")
+        self._bin_btn.setToolTip(f"Missing {', '.join(missing)}" if missing else str(self._bin.bin_dir))
+        self._bin_btn.setAccessibleDescription(self._bin_btn.toolTip())
+        self._bin_btn.setStyleSheet("color: #F87171;" if missing else "color: #34D399;")
 
-    def _open_binary_manager(self, first_launch: bool) -> None:
-        if self._closing:
+    def _open_setup(self) -> None:
+        if self._closing or self._managing_binaries or self._update_dialog:
             return
         self._managing_binaries = True
         self._monitor.set_paused(True)
         self._scrcpy_tab.foreground_changed()
-        dlg = BinaryManagerDialog(self._bin, first_launch=first_launch, parent=self)
+        dlg = SetupWizard(self._settings, self._bin, self)
         dlg.exec()
         self._bin.refresh()
         self._refresh_binary_badge()
@@ -527,6 +522,7 @@ class MainWindow(QMainWindow):
         self._scrcpy_tab.foreground_changed()
         if dlg.updated:
             self._append_log("[OK] Local binaries updated and reloaded.\n", "ok")
+        dlg.deleteLater()
         if self._deferred_release:
             release, self._deferred_release = self._deferred_release, None
             self._open_update_dialog(release)
@@ -747,7 +743,8 @@ def main() -> int:
     app.setStyleSheet(DARK_QSS)
     if self_check:
         win = MainWindow(start_background_tasks=False)
-        return int(icon.pixmap(32).isNull() or win.centralWidget() is None)
+        checkmark = QIcon("yau-assets:checkbox-check.png")
+        return int(icon.pixmap(32).isNull() or checkmark.pixmap(15).isNull() or win.centralWidget() is None)
     win = MainWindow()
     win.show()
     cleanup_update_backup()

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,7 @@ class Release:
     notes: str
     executable: Asset | None
     checksums: Asset | None
+    published_at: str = ""
 
 
 class _GitHubRedirectHandler(HTTPRedirectHandler):
@@ -96,6 +98,7 @@ def check_release() -> Release | None:
     return Release(
         tag, f"https://github.com/{REPO}/releases/tag/{tag}", data.get("body") or "",
         _asset(executable, tag) if executable else None, _asset(sums, tag) if sums else None,
+        data.get("published_at") or "",
     )
 
 
@@ -122,30 +125,35 @@ def _expected_digest(text: str, filename: str) -> str | None:
 
 class UpdateDownloadWorker(QThread):
     downloaded = Signal(object, bool)
-    progress = Signal(int)
+    progress = Signal(object, object)
+    stage_changed = Signal(int, str)
     failed = Signal(str)
 
-    def __init__(self, release: Release, parent=None) -> None:
+    def __init__(self, release: Release, parent=None, *, export_folder: Path | None = None) -> None:
         super().__init__(parent)
         self._release = release
+        self._export_folder = export_folder
 
     def run(self) -> None:
         asset = self._release.executable
-        if not IS_FROZEN or asset is None:
-            self.failed.emit("In-app installation requires the packaged Windows executable.")
+        install = self._export_folder is None
+        if asset is None or (install and not (IS_FROZEN and os.name == "nt")):
+            self.failed.emit("A packaged Windows release is required for this action.")
             return
         folder = None
-        destination = None
+        keep_for_installer = False
         try:
-            expected = None
-            if self._release.checksums:
-                with _request(self._release.checksums.url) as response:
-                    contents = response.read(128 * 1024 + 1)
-                    if len(contents) > 128 * 1024:
-                        raise ValueError("The release checksum file is too large.")
-                    expected = _expected_digest(contents.decode("utf-8-sig"), asset.name)
-            folder = Path(tempfile.mkdtemp(prefix="yau-update-"))
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*\.exe", asset.name, re.I):
+                raise ValueError("The release executable has an invalid filename.")
+            if install and self._release.checksums is None:
+                raise ValueError("Automatic updates require a release SHA-256 checksum.")
+            if not install:
+                exported = self._export_folder / asset.name
+                if exported.exists():
+                    raise FileExistsError(f"Choose a folder without an existing copy of {asset.name}.")
+            folder = Path(tempfile.mkdtemp(prefix="yau-update-", dir=self._export_folder))
             destination = folder / "download.exe"
+            self.stage_changed.emit(0, "Downloading the Windows executable…")
             digest = hashlib.sha256()
             received = 0
             with _request(asset.url) as response, destination.open("xb") as output:
@@ -155,23 +163,47 @@ class UpdateDownloadWorker(QThread):
                     received += len(chunk)
                     if asset.size and received > asset.size:
                         raise ValueError("Download is larger than the release asset.")
-                    if asset.size:
-                        self.progress.emit(received * 100 // asset.size)
+                    self.progress.emit(received, asset.size)
             if received == 0 or (asset.size and received != asset.size):
                 raise ValueError("Download size does not match the release asset.")
-            if expected and digest.hexdigest() != expected:
-                raise ValueError("SHA-256 verification failed.")
+            expected = None
+            if self._release.checksums:
+                self.stage_changed.emit(1, "Verifying the release SHA-256 checksum…")
+                with _request(self._release.checksums.url) as response:
+                    contents = response.read(128 * 1024 + 1)
+                    if len(contents) > 128 * 1024:
+                        raise ValueError("The release checksum file is too large.")
+                    expected = _expected_digest(contents.decode("utf-8-sig"), asset.name)
+                if not expected or digest.hexdigest() != expected:
+                    raise ValueError("SHA-256 verification failed for the release executable.")
+            if install:
+                self.stage_changed.emit(2, "SHA-256 verified. Running headless --self-check…")
+                _run_self_check(destination)
+                keep_for_installer = True
+            else:
+                # Windows rename refuses to overwrite a file created during the download.
+                destination.rename(exported)
+                destination = exported
             self.downloaded.emit(destination, bool(expected))
-        except (OSError, ValueError) as exc:
-            try:
-                if destination is not None:
-                    destination.unlink(missing_ok=True)
-                if folder is not None:
-                    folder.rmdir()
-            except OSError as cleanup_error:
-                self.failed.emit(f"{exc}\nCould not clean up {folder}. {cleanup_error}")
-                return
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
             self.failed.emit(str(exc))
+        finally:
+            if folder is not None and not keep_for_installer:
+                shutil.rmtree(folder, ignore_errors=True)
+
+
+def _run_self_check(executable: Path) -> None:
+    try:
+        result = subprocess.run(
+            [str(executable), "--self-check"], cwd=executable.parent, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("The downloaded executable timed out during its self-check.") from exc
+    if result.returncode:
+        raise ValueError(f"The downloaded executable failed its self-check (exit {result.returncode}).")
 
 
 def cleanup_update_backup() -> None:

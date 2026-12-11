@@ -173,17 +173,24 @@ class RomToolsTab(QWidget):
         self._tabs.addTab(self._build_boot_tab(), "Boot / Recovery Image")
         self._tabs.addTab(self._build_dsu_tab(), "DSU / GSI Launcher")
         root.addWidget(self._tabs)
+        self._detected_tools: dict[str, str] = {}
+        self.refresh_binary_paths()
 
     def current_subtab_index(self) -> int:
         return self._tabs.currentIndex()
 
     def refresh_binary_paths(self) -> None:
-        if self._bin.payload_dumper and not self._pd_bin_edit.text().strip():
-            self._pd_bin_edit.setText(self._bin.payload_dumper)
-        elif self._bin.payload_dumper:
-            self._pd_bin_edit.setText(self._bin.payload_dumper)
-        if self._bin.magiskboot and not self._mb_bin_edit.text().strip():
-            self._mb_bin_edit.setText(self._bin.magiskboot)
+        for name, filename, edit in (
+            ("payload_dumper", "payload-dumper-go.exe", self._pd_bin_edit),
+            ("magiskboot", "magiskboot.exe", self._mb_bin_edit),
+        ):
+            detected = getattr(self._bin, name) or ""
+            if edit.text().strip() in ("", self._detected_tools.get(name)):
+                edit.setText(detected)
+            self._detected_tools[name] = detected
+            expected = str(self._bin.tools_dir / filename)
+            edit.setPlaceholderText(expected)
+            edit.setToolTip(detected or expected)
 
     def load_dropped_payload(self, path: str) -> None:
         self._tabs.setCurrentIndex(0)
@@ -210,12 +217,10 @@ class RomToolsTab(QWidget):
         t_row.addWidget(QLabel("Tool:"))
         pd_row, self._pd_bin_edit = make_file_picker(
             self,
-            "bin/tools/payload-dumper-go.exe (or click Download via Binary Manager)",
+            "",
             "Executables (*.exe);;All Files (*)",
         )
-        if self._bin.payload_dumper:
-            self._pd_bin_edit.setText(self._bin.payload_dumper)
-        btn_dl = QPushButton("Download via Binary Manager")
+        btn_dl = QPushButton("Binaries / Setup")
         btn_dl.setObjectName("AccentBtn")
         btn_dl.clicked.connect(self._open_binary_manager)
         t_row.addLayout(pd_row, 1)
@@ -299,7 +304,7 @@ class RomToolsTab(QWidget):
             QMessageBox.information(
                 self,
                 "Missing payload-dumper-go",
-                "payload-dumper-go.exe was not found.\nClick 'Download via Binary Manager' to install it into bin/tools/.",
+                f"payload-dumper-go.exe was not found. Use Binaries / Setup to install it in\n{self._bin.tools_dir}",
             )
             return
         src = self._pd_src_edit.text().strip()
@@ -337,7 +342,7 @@ class RomToolsTab(QWidget):
             QMessageBox.information(
                 self,
                 "Missing payload-dumper-go",
-                "payload-dumper-go.exe was not found.\nClick 'Download via Binary Manager' to install it into bin/tools/.",
+                f"payload-dumper-go.exe was not found. Use Binaries / Setup to install it in\n{self._bin.tools_dir}",
             )
             return
         src = self._pd_src_edit.text().strip()
@@ -417,7 +422,7 @@ class RomToolsTab(QWidget):
         mode_row.addWidget(QLabel("Execution Mode:"))
         self._mb_mode = QComboBox()
         self._mb_mode.addItems([
-            "Local Binary (bin/tools/magiskboot.exe)",
+            "Local magiskboot.exe",
             "On-Device Root via ADB (/data/adb/magisk/magiskboot)",
         ])
         self._mb_mode.currentIndexChanged.connect(self._on_mb_mode_changed)
@@ -428,11 +433,9 @@ class RomToolsTab(QWidget):
         mb_bin_row.addWidget(QLabel("Local Binary:"))
         picker_row, self._mb_bin_edit = make_file_picker(
             self,
-            "bin/tools/magiskboot.exe (optional if using ADB root mode)",
+            "",
             "Executables (*.exe);;All Files (*)",
         )
-        if self._bin.magiskboot:
-            self._mb_bin_edit.setText(self._bin.magiskboot)
         mb_bin_row.addLayout(picker_row, 1)
         mb_card.body.addLayout(mb_bin_row)
 
@@ -524,8 +527,8 @@ class RomToolsTab(QWidget):
                 QMessageBox.information(
                     self,
                     "Missing magiskboot.exe",
-                    "Local magiskboot.exe was not found in bin/tools/.\n"
-                    "Place magiskboot.exe in bin/tools/, browse to it, or switch to 'On-Device Root via ADB' mode.",
+                    f"Expected local binary at\n{self._bin.tools_dir / 'magiskboot.exe'}\n\n"
+                    "You can also browse to magiskboot.exe or switch to 'On-Device Root via ADB' mode.",
                 )
                 return
 

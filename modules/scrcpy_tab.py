@@ -405,7 +405,7 @@ class ScrcpyTab(QWidget):
         if self._worker or self._is_busy():
             return
         if not self._bin.adb or (cast and not self._bin.scrcpy):
-            self._report("Install ADB and scrcpy in Binary Manager to use wireless casting.", "warn")
+            self._report("Install ADB and scrcpy in Binaries / Setup to use wireless casting.", "warn")
             return
         try:
             self._cast_args = self._build_args(for_launch=True) if cast else None

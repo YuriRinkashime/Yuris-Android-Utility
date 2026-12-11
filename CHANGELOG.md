@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.3.0 - 2026-12-11
+
+- Added a five-step setup wizard with a configurable binaries folder, live destination and permissions preview, and per-component install progress.
+- Added a guided updater with Markdown release notes, verified Windows downloads, a headless self-check before restart, and the existing rollback-safe executable swap.
+- Made checked and unchecked radio buttons and checkboxes distinct across the dark theme.
+
 ## v3.2.1 - 2026-12-11
 
 - Keep one wireless bookmark per device serial and update it in place when the address changes.

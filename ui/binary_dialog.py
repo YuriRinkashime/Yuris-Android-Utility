@@ -33,10 +33,10 @@ class BinaryManagerDialog(QDialog):
         root.setSpacing(12)
 
         intro = QLabel(
-            "Required binaries (adb, fastboot, scrcpy) were not all found in bin/.\n"
+            f"Required binaries (adb, fastboot, scrcpy) were not all found in {self._bin.bin_dir}.\n"
             "Select a version profile to download and extract automatically:"
             if first_launch
-            else "Download or update local binaries inside bin/platform-tools/, bin/scrcpy/, and optional bin/tools/:"
+            else f"Download or update local binaries in {self._bin.bin_dir}:"
         )
         intro.setWordWrap(True)
         root.addWidget(intro)
@@ -104,6 +104,7 @@ class BinaryManagerDialog(QDialog):
 
         self._worker = BinaryDownloadWorker(
             mode,
+            self._bin.bin_dir,
             install_pt=self._chk_pt.isChecked(),
             install_scrcpy=self._chk_sc.isChecked(),
             install_payload_dumper=self._chk_payload.isChecked(),

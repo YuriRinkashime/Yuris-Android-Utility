@@ -46,6 +46,8 @@ class Settings:
     wireless_devices: list[WirelessDevice] = field(default_factory=list)
     auto_scrcpy_enabled: bool = False
     scrcpy_last_preset: str = "balanced"
+    binaries_dir: str = ""
+    setup_completed: bool = False
     _path: Path = field(default=SETTINGS_PATH, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -65,7 +67,7 @@ class Settings:
         if not isinstance(data, dict):
             return settings
         for key in ("auto_check_updates", "skipped_version", "console_collapsed",
-                    "auto_scrcpy_enabled", "scrcpy_last_preset"):
+                    "auto_scrcpy_enabled", "scrcpy_last_preset", "binaries_dir", "setup_completed"):
             value = data.get(key)
             if type(value) is type(getattr(settings, key)):
                 setattr(settings, key, value)

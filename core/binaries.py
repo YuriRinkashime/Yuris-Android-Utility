@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from PySide6.QtCore import QProcessEnvironment
 
-APP_VERSION = "3.2.1"
+APP_VERSION = "3.3.0"
 IS_FROZEN = getattr(sys, "frozen", False)
 APP_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent.parent
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR)) if IS_FROZEN else APP_DIR
@@ -41,19 +41,28 @@ def split_cli_args(raw: str) -> list[str]:
 def _resolve(rel_path: Path, fallback_cmd: str) -> str | None:
     if rel_path.is_file():
         return str(rel_path)
-    return shutil.which(fallback_cmd)
+    fallback = shutil.which(fallback_cmd)
+    return str(Path(fallback).absolute()) if fallback else None
 
 
 class Binaries:
-    def __init__(self) -> None:
-        self.platform_tools_dir: Path = BIN_DIR / "platform-tools"
-        self.scrcpy_dir: Path = BIN_DIR / "scrcpy"
-        self.tools_dir: Path = BIN_DIR / "tools"
+    def __init__(self, bin_dir: Path | None = None) -> None:
+        if bin_dir is None:
+            from core.settings import Settings
+
+            bin_dir = Path(Settings.load().binaries_dir or BIN_DIR)
         self.adb: str | None = None
         self.fastboot: str | None = None
         self.scrcpy: str | None = None
         self.payload_dumper: str | None = None
         self.magiskboot: str | None = None
+        self.set_bin_dir(bin_dir)
+
+    def set_bin_dir(self, path: Path) -> None:
+        self.bin_dir = (APP_DIR / path.expanduser()).absolute()
+        self.platform_tools_dir = self.bin_dir / "platform-tools"
+        self.scrcpy_dir = self.bin_dir / "scrcpy"
+        self.tools_dir = self.bin_dir / "tools"
         self.refresh()
 
     def refresh(self) -> None:

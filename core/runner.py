@@ -65,7 +65,7 @@ class CommandRunner(QObject):
             return False
         for job in jobs:
             if not job.executable:
-                self.log_chunk.emit("[ERROR] Required binary not found. Open Binary Manager to install.\n", "err")
+                self.log_chunk.emit("[ERROR] Required binary not found. Open Binaries / Setup to install.\n", "err")
                 return False
 
         self._queue = deque(jobs)
@@ -119,7 +119,7 @@ class CommandRunner(QObject):
         on_started: Callable[[], None] | None = None,
     ) -> bool:
         if not executable:
-            self.log_chunk.emit(f"[ERROR] {tag} binary not found. Open Binary Manager to install.\n", "err")
+            self.log_chunk.emit(f"[ERROR] {tag} binary not found. Open Binaries / Setup to install.\n", "err")
             return False
 
         proc = QProcess(self)

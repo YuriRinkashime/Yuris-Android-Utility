@@ -1,7 +1,7 @@
 # Yuri's Android Utility
 
 <p align="left">
-  <img src="https://img.shields.io/badge/Version-3.2.1-2563EB?style=for-the-badge" alt="Version 3.2.1">
+  <img src="https://img.shields.io/badge/Version-3.3.0-2563EB?style=for-the-badge" alt="Version 3.3.0">
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/UI-PySide6-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6">
   <img src="https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows">
@@ -27,7 +27,7 @@ Modular **PySide6** desktop GUI wrapping `adb`, `fastboot`, `scrcpy v5.x`, `payl
 | **Logcat** | Non-blocking real-time `adb logcat -v threadtime` viewer with color-coded severity (`V`/`D`/`I`/`W`/`E`/`F`), minimum level selector, tag filter, PID / package name resolution, keyword/regex search, Pause/Resume, Auto-Scroll, device buffer clear (`logcat -c`), and filtered export to `logs/`. |
 | **ROM Tools** | **Payload Dumper** (`payload-dumper-go` for OTA `.zip` / `payload.bin`, partition listing, quick/custom extraction), **Boot / Recovery Image Tool** (pure-Python `ANDROID!` v0–v4 header inspector + local/ADB-root `magiskboot` unpack/repack/ramdisk inspection with automatic `.bak` backups), and **DSU / GSI Launcher** (background `gzip` compression, size calculation, `VerificationActivity` intent launch, `gsi_tool` controls). |
 | **Extras** | ROM bring-up prop dumper, Magisk/KernelSU module inspection, timestamped `logcat` / `-b crash` / `dmesg` / `pstore` (`console-ramoops`) dumps, PNG screenshots, safe read-only root partition backups, DSU status/cleanup, and ADB daemon recovery. |
-| **Core UX** | Windows 11 dark title bar, collapsible output console with inline CLI bar, non-blocking notifications, GitHub release updates, pipe-safe background device polling with manual Refresh diagnostics, context-aware drag-and-drop routing, **Terminal menu**, and built-in **Binary Manager**. |
+| **Core UX** | Windows 11 dark title bar, collapsible output console with inline CLI bar, non-blocking notifications, guided GitHub release updates, pipe-safe background device polling with manual Refresh diagnostics, context-aware drag-and-drop routing, **Terminal menu**, and **Binaries / Setup**. |
 
 ---
 
@@ -38,7 +38,7 @@ Yuris-Android-Utility/
 ├── main.py                  # Main window, device routing, drag-and-drop overlay, terminal menu
 ├── build_exe.py              # One-file Windows build and release checksums
 ├── core/
-│   ├── binaries.py          # Resolves local bin/ executables (platform-tools, scrcpy, tools)
+│   ├── binaries.py          # Resolves executables from the configured binaries directory or PATH
 │   ├── boot_inspector.py    # Pure-Python stdlib ANDROID! v0-v4 / VNDRBOOT header inspector
 │   ├── device_monitor.py    # Windows-safe ADB + Fastboot poller with manual refresh diagnostics
 │   ├── downloader.py        # Platform-Tools, scrcpy (pinned SHA-256), & payload-dumper-go downloader
@@ -48,7 +48,7 @@ Yuris-Android-Utility/
 │   └── wireless.py          # Background USB-to-Wi-Fi handoff
 ├── ui/
 │   ├── common.py            # Theme, cards, toast notifications, and drag-and-drop overlay
-│   ├── binary_dialog.py     # First-launch and on-demand Binary Manager dialog
+│   ├── setup_wizard.py      # First-launch and on-demand binary setup
 │   ├── icons.py             # Vector app and navigation icons
 │   ├── update_dialog.py     # Release notes and update preferences
 │   └── win_dwm.py           # Native Windows 11 caption styling
@@ -69,17 +69,17 @@ Yuris-Android-Utility/
 
 ### Option 1: Portable EXE
 
-1. Download `YurisAndroidUtility-v3.2.1-win64.exe` or the portable ZIP from the [v3.2.1 release](https://github.com/YuriRinkashime/Yuris-Android-Utility/releases/tag/v3.2.1). Release downloads include `SHA256SUMS.txt`.
-2. Put the EXE in a writable folder and launch it. Binary Manager can download the required Android tools on first launch.
-3. Keep `bin/`, `logs/`, `pulls/`, `recordings/`, `profiles/`, and `settings.json` beside the EXE if you move the installation.
+1. Download `YurisAndroidUtility-v3.3.0-win64.exe` or the portable ZIP from the [v3.3.0 release](https://github.com/YuriRinkashime/Yuris-Android-Utility/releases/tag/v3.3.0). Release downloads include `SHA256SUMS.txt`.
+2. Put the EXE in a writable folder and launch it. **Binaries / Setup** can install the required Android tools into the portable `bin/` folder or a custom location.
+3. Keep `bin/`, `logs/`, `pulls/`, `recordings/`, `profiles/`, and `settings.json` beside the EXE if you move the installation. A custom binaries folder is stored as an absolute path in `settings.json`. Use **Binaries / Setup** to select its new location if you move it.
 
-Use **Check Updates** in the sidebar to view release notes or change the startup check preference. The updater verifies SHA-256 when a matching entry is present, runs the downloaded EXE's headless self-check, and keeps a backup until the updated app starts normally.
+Use **Check Updates** in the sidebar to view release notes or change the startup check preference. Automatic replacement requires a matching SHA-256 checksum and a successful headless self-check. The updater keeps a backup until the updated app starts normally. Source installs can download the Windows EXE to a folder.
 
 ### Option 2: One-Click Source Setup
 1. Install **Python 3.11+** from [python.org](https://www.python.org/downloads/).
 2. Clone or download this repository.
 3. Double-click **`setup.bat`** — it creates `.venv`, installs `PySide6-Essentials`, and launches the app.
-4. On first launch, use **Binary Manager** to download official Google Platform-Tools and `scrcpy` into `bin/` (plus optional `payload-dumper-go` into `bin/tools/`).
+4. On first launch, use **Binaries / Setup** to install Google Platform-Tools, `scrcpy`, and optional `payload-dumper-go`.
 
 ### Option 3: Manual Source Setup
 ```cmd

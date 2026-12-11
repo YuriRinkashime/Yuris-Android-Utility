@@ -11,9 +11,9 @@ import zipfile
 from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
-from core.binaries import BIN_DIR
+from core.binaries import APP_VERSION
 
-USER_AGENT = "YurisAndroidUtility/3.1"
+USER_AGENT = f"YurisAndroidUtility/{APP_VERSION}"
 PLATFORM_TOOLS_WIN_URL = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
 SCRCPY_LATEST_API = "https://api.github.com/repos/Genymobile/scrcpy/releases/latest"
 SCRCPY_PINNED_TAG = "v5.0.1"
@@ -54,11 +54,19 @@ def _fetch_latest_payload_dumper_win64() -> tuple[str, str, str]:
     raise RuntimeError("Could not find a Windows x64 asset in latest payload-dumper-go GitHub release.")
 
 
+def check_directory_writable(path: Path, *, create: bool = False) -> None:
+    """Probe with a temporary file, using the nearest existing parent for a preview."""
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    with tempfile.NamedTemporaryFile(dir=path, prefix=".yau-write-"):
+        pass
+
+
 def _safe_extract_flat(zip_path: Path, dest_dir: Path) -> None:
     """Extracts a ZIP safely into dest_dir, stripping a single top-level wrapper folder."""
-    if dest_dir.exists():
-        shutil.rmtree(dest_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_dir.mkdir()
     dest_resolved = dest_dir.resolve()
 
     with zipfile.ZipFile(zip_path, "r") as zf:
@@ -77,6 +85,31 @@ def _safe_extract_flat(zip_path: Path, dest_dir: Path) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(member, "r") as src, target.open("wb") as dst:
                 shutil.copyfileobj(src, dst)
+
+
+def _install_bundle(archive: Path, destination: Path, executables: tuple[str, ...]) -> None:
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".yau-install-") as temp:
+        staged = Path(temp) / "new"
+        _safe_extract_flat(archive, staged)
+        if not all((staged / name).is_file() for name in executables):
+            raise RuntimeError(f"{archive.name} is missing required executables.")
+        backup_dir = None
+        if destination.exists():
+            backup_dir = Path(tempfile.mkdtemp(dir=destination.parent, prefix=".yau-backup-"))
+            try:
+                destination.rename(backup_dir / destination.name)
+            except OSError:
+                backup_dir.rmdir()
+                raise
+        try:
+            staged.rename(destination)
+        except OSError:
+            if backup_dir is not None:
+                (backup_dir / destination.name).rename(destination)
+                backup_dir.rmdir()
+            raise
+        if backup_dir is not None:
+            shutil.rmtree(backup_dir, ignore_errors=True)
 
 
 def _safe_extract_tool_binary(archive_path: Path, dest_dir: Path, exe_name: str) -> Path:
@@ -118,24 +151,27 @@ def _safe_extract_tool_binary(archive_path: Path, dest_dir: Path, exe_name: str)
 class BinaryDownloadWorker(QThread):
     status_changed = Signal(str)
     progress_changed = Signal(int)
+    step_completed = Signal(str)
     finished_ok = Signal(str)
     failed = Signal(str)
 
     def __init__(
         self,
         mode: str,
+        target_bin_dir: Path,
         install_pt: bool = True,
         install_scrcpy: bool = True,
         install_payload_dumper: bool = False,
     ) -> None:
         super().__init__()
         self._mode = mode  # "latest" | "pinned"
+        self._target_bin_dir = target_bin_dir.absolute()
         self._install_pt = install_pt
         self._install_scrcpy = install_scrcpy
         self._install_payload_dumper = install_payload_dumper
 
     def _stop_running_adb(self) -> None:
-        adb_exe = BIN_DIR / "platform-tools" / "adb.exe"
+        adb_exe = self._target_bin_dir / "platform-tools" / "adb.exe"
         if adb_exe.is_file():
             try:
                 subprocess.run(
@@ -150,6 +186,7 @@ class BinaryDownloadWorker(QThread):
                 pass
 
     def _download(self, url: str, dest: Path, label: str, base_pct: int, span_pct: int) -> None:
+        self.status_changed.emit(f"Downloading {label}…")
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=30) as resp, dest.open("wb") as out:
             total = int(resp.headers.get("Content-Length") or 0)
@@ -165,7 +202,17 @@ class BinaryDownloadWorker(QThread):
                     self.progress_changed.emit(min(pct, 99))
                     mb_done = downloaded / (1024 * 1024)
                     mb_tot = total / (1024 * 1024)
-                    self.status_changed.emit(f"Downloading {label}... {mb_done:.1f} / {mb_tot:.1f} MB")
+                    self.status_changed.emit(f"Downloading {label}… {mb_done:.1f} / {mb_tot:.1f} MB")
+            if not downloaded or (total and total != downloaded):
+                raise RuntimeError(f"The {label} download is incomplete.")
+        self.step_completed.emit(f"{label} · Download complete")
+
+    def _verify(self, archive: Path, label: str, expected: str = "") -> None:
+        if expected:
+            self.status_changed.emit(f"Verifying {label} SHA-256…")
+            self._verify_sha256(archive, expected)
+        result = "SHA-256 verified" if expected else "SHA-256 unavailable for this profile"
+        self.step_completed.emit(f"{label} · {result}")
 
     def _verify_sha256(self, file_path: Path, expected: str) -> None:
         h = hashlib.sha256()
@@ -178,9 +225,14 @@ class BinaryDownloadWorker(QThread):
 
     def run(self) -> None:
         try:
+            target = self._target_bin_dir
+            check_directory_writable(target, create=True)
+            for selected, folder in ((self._install_pt, "platform-tools"), (self._install_scrcpy, "scrcpy"),
+                                     (self._install_payload_dumper, "tools")):
+                if selected and (target / folder).exists():
+                    check_directory_writable(target / folder)
             if self._install_pt:
                 self._stop_running_adb()
-            BIN_DIR.mkdir(parents=True, exist_ok=True)
             summary: list[str] = []
 
             steps = sum((self._install_pt, self._install_scrcpy, self._install_payload_dumper))
@@ -191,11 +243,12 @@ class BinaryDownloadWorker(QThread):
                 tmp_dir = Path(tmp)
 
                 if self._install_pt:
-                    self.status_changed.emit("Downloading Google Platform-Tools (Windows)...")
                     pt_zip = tmp_dir / "platform-tools.zip"
                     self._download(PLATFORM_TOOLS_WIN_URL, pt_zip, "Platform-Tools", pct_cursor, span)
-                    self.status_changed.emit("Extracting Platform-Tools into bin/platform-tools/...")
-                    _safe_extract_flat(pt_zip, BIN_DIR / "platform-tools")
+                    self._verify(pt_zip, "Platform-Tools")
+                    self.status_changed.emit("Extracting Platform-Tools…")
+                    _install_bundle(pt_zip, target / "platform-tools", ("adb.exe", "fastboot.exe"))
+                    self.step_completed.emit("Platform-Tools · Extracted")
                     summary.append("Platform-Tools (Official Latest)")
                     pct_cursor += span
 
@@ -207,23 +260,29 @@ class BinaryDownloadWorker(QThread):
                         tag, url = _fetch_latest_scrcpy_win64()
                         expected_sha = ""
 
-                    sc_zip = tmp_dir / f"scrcpy-{tag}.zip"
+                    sc_zip = tmp_dir / "scrcpy.zip"
                     self._download(url, sc_zip, f"scrcpy {tag}", pct_cursor, span)
-                    if expected_sha:
-                        self.status_changed.emit("Verifying SHA-256 checksum...")
-                        self._verify_sha256(sc_zip, expected_sha)
-                    self.status_changed.emit(f"Extracting scrcpy {tag} into bin/scrcpy/...")
-                    _safe_extract_flat(sc_zip, BIN_DIR / "scrcpy")
+                    self._verify(sc_zip, f"scrcpy {tag}", expected_sha)
+                    self.status_changed.emit(f"Extracting scrcpy {tag}…")
+                    _install_bundle(sc_zip, target / "scrcpy", ("scrcpy.exe",))
+                    self.step_completed.emit(f"scrcpy {tag} · Extracted")
                     summary.append(f"scrcpy {tag}")
                     pct_cursor += span
 
                 if self._install_payload_dumper:
                     self.status_changed.emit("Checking latest payload-dumper-go release on GitHub...")
                     tag, asset_name, url = _fetch_latest_payload_dumper_win64()
-                    pd_archive = tmp_dir / asset_name
+                    tools_dir = target / "tools"
+                    tools_dir.mkdir(exist_ok=True)
+                    suffix = ".zip" if asset_name.lower().endswith(".zip") else ".tar.gz"
+                    pd_archive = tmp_dir / f"payload-dumper-go{suffix}"
                     self._download(url, pd_archive, f"payload-dumper-go {tag}", pct_cursor, span)
-                    self.status_changed.emit(f"Extracting payload-dumper-go {tag} into bin/tools/...")
-                    _safe_extract_tool_binary(pd_archive, BIN_DIR / "tools", "payload-dumper-go.exe")
+                    self._verify(pd_archive, f"payload-dumper-go {tag}")
+                    self.status_changed.emit(f"Extracting payload-dumper-go {tag}…")
+                    with tempfile.TemporaryDirectory(dir=tools_dir, prefix=".yau-install-") as stage:
+                        executable = _safe_extract_tool_binary(pd_archive, Path(stage), "payload-dumper-go.exe")
+                        executable.replace(tools_dir / executable.name)
+                    self.step_completed.emit(f"payload-dumper-go {tag} · Extracted")
                     summary.append(f"payload-dumper-go {tag}")
 
             self.progress_changed.emit(100)
