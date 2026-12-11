@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -17,10 +17,16 @@ from PySide6.QtWidgets import (
 
 DARK_QSS = """
 QMainWindow, QWidget#CentralRoot, QWidget#PageBody, QDialog, QMessageBox {
-    background-color: #080B11;
+    background-color: #060913;
     color: #E2E8F0;
-    font-family: "Segoe UI", "Inter", sans-serif;
+    font-family: "SF Pro Display", "Segoe UI Variable", "Segoe UI", sans-serif;
     font-size: 13px;
+}
+QWidget#CentralRoot {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #060913, stop:1 #0D1528);
+}
+QWidget#PageBody {
+    background-color: transparent;
 }
 QLabel, QCheckBox, QRadioButton {
     background-color: transparent;
@@ -39,12 +45,12 @@ QLabel#WarnBanner {
     font-size: 12px;
 }
 QFrame#TopBar {
-    background-color: #0D121D;
-    border-bottom: 1px solid #1B2436;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0B1120, stop:1 #0D1528);
+    border-bottom: 1px solid #1E293B;
 }
 QFrame#SidebarWrap {
-    background-color: #0B1019;
-    border-right: 1px solid #1B2436;
+    background-color: #0B1120;
+    border-right: 1px solid #1E293B;
 }
 QPushButton#NavBtn {
     background-color: transparent;
@@ -62,9 +68,9 @@ QPushButton#NavBtn:hover {
     color: #F1F5F9;
 }
 QPushButton#NavBtn:checked {
-    background-color: #13253D;
-    color: #38BDF8;
-    border-left: 3px solid #38BDF8;
+    background-color: #172B52;
+    color: #BFDBFE;
+    border-left: 3px solid #3B82F6;
 }
 QPushButton#BinStatusBtn {
     background-color: #101725;
@@ -80,9 +86,9 @@ QPushButton#BinStatusBtn:hover {
     background-color: #152034;
 }
 QFrame#Card {
-    background-color: #0F1522;
-    border: 1px solid #1C273A;
-    border-radius: 10px;
+    background-color: #0F172A;
+    border: 1px solid #1E293B;
+    border-radius: 12px;
 }
 QFrame#DangerCard {
     background-color: #160E15;
@@ -90,10 +96,9 @@ QFrame#DangerCard {
     border-radius: 10px;
 }
 QLabel#CardTitle {
-    color: #38BDF8;
-    font-size: 12px;
+    color: #BFDBFE;
+    font-size: 13px;
     font-weight: 700;
-    letter-spacing: 0.7px;
 }
 QLabel#DangerCardTitle {
     color: #F87171;
@@ -142,9 +147,9 @@ QPushButton {
     color: #E2E8F0;
     font-weight: 600;
 }
-QPushButton:hover {
+QPushButton:hover, QPushButton:focus {
     background-color: #1D2B42;
-    border-color: #38BDF8;
+    border-color: #3B82F6;
 }
 QPushButton:pressed {
     background-color: #101826;
@@ -158,13 +163,14 @@ QPushButton::menu-indicator {
     image: none;
     width: 0px;
 }
-QPushButton#PrimaryBtn {
-    background-color: #0284C7;
-    border-color: #0EA5E9;
+QPushButton#PrimaryBtn:enabled {
+    background-color: #2563EB;
+    border-color: #3B82F6;
     color: #FFFFFF;
 }
-QPushButton#PrimaryBtn:hover {
-    background-color: #0369A1;
+QPushButton#PrimaryBtn:hover, QPushButton#PrimaryBtn:focus {
+    background-color: #3B82F6;
+    border-color: #93C5FD;
 }
 QPushButton#AccentBtn {
     background-color: #0E2738;
@@ -248,6 +254,21 @@ QPlainTextEdit#Console {
     font-family: "Cascadia Code", "Consolas", monospace;
     font-size: 12px;
     padding: 8px;
+}
+QTextBrowser {
+    background-color: #0F172A;
+    color: #E2E8F0;
+    border: 1px solid #1E293B;
+    border-radius: 8px;
+    padding: 12px;
+}
+QLabel#ToastBanner {
+    background-color: #132341;
+    border: 1px solid #3B82F6;
+    border-radius: 10px;
+    padding: 11px 14px;
+    color: #EFF6FF;
+    font-weight: 600;
 }
 QListWidget#PkgList {
     background-color: #080B11;
@@ -385,7 +406,7 @@ class Card(QFrame):
         outer.setContentsMargins(14, 12, 14, 12)
         outer.setSpacing(9)
 
-        lbl = QLabel(title.upper())
+        lbl = QLabel(title.upper() if danger else title)
         lbl.setObjectName("DangerCardTitle" if danger else "CardTitle")
         outer.addWidget(lbl)
 
@@ -397,6 +418,37 @@ class Card(QFrame):
         self.body.setContentsMargins(0, 2, 0, 0)
         self.body.setSpacing(8)
         outer.addLayout(self.body)
+
+
+class ToastBanner(QLabel):
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("ToastBanner")
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._timer = QTimer(self, singleShot=True)
+        self._timer.timeout.connect(self.hide)
+        parent.installEventFilter(self)
+        self.hide()
+
+    def show_message(self, text: str) -> None:
+        self.setText(text)
+        self._position()
+        self.raise_()
+        self.show()
+        self._timer.start(4200)
+
+    def _position(self) -> None:
+        parent = self.parentWidget()
+        width = min(380, max(1, parent.width() - 32), self.sizeHint().width())
+        self.resize(width, self.heightForWidth(width))
+        self.move(parent.width() - self.width() - 16, parent.height() - self.height() - 16)
+
+    def eventFilter(self, watched, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Resize and self.isVisible():
+            self._position()
+        return super().eventFilter(watched, event)
 
 
 class DropOverlay(QWidget):

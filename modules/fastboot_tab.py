@@ -4,6 +4,7 @@ import json
 import re
 from collections.abc import Callable
 from pathlib import Path
+from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -142,6 +143,8 @@ def _sanitize_profile_filename(name: str) -> str:
 
 
 class FastbootTab(QWidget):
+    profile_saved = Signal(str)
+
     def __init__(
         self,
         run_fb: Callable[[list[str]], None],
@@ -702,7 +705,7 @@ class FastbootTab(QWidget):
         idx = self._profile_combo.findData(str(dest))
         if idx >= 0:
             self._profile_combo.setCurrentIndex(idx)
-        QMessageBox.information(self, "Profile Saved", f"Saved flash profile to:\n{dest}")
+        self.profile_saved.emit(str(dest))
 
     def _load_profile(self, profile_path: Path | None = None) -> None:
         if profile_path is None:

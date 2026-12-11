@@ -154,7 +154,7 @@ class ExtrasTab(QWidget):
         self._bak_part.addItems(["boot", "init_boot", "vendor_boot", "vbmeta", "vbmeta_system", "dtbo", "recovery"])
         self._bak_part.setMinimumWidth(160)
 
-        btn_bak = QPushButton("Dump Active Slot & Pull to pulls/backups/")
+        btn_bak = QPushButton("Dump Active Slot / Pull to pulls/backups/")
         btn_bak.setObjectName("PrimaryBtn")
         btn_bak.clicked.connect(self._backup_partition)
 

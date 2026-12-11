@@ -11,6 +11,8 @@ logs/
 profiles/
 pulls/
 recordings/
+/settings.json
+/.settings-*
 *.zip
 
 # Build & IDE artifacts

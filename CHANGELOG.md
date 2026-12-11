@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.2.0 - 2026-12-11
+
+- Added portable Windows x64 builds with settings and runtime folders beside the executable, plus GitHub Release builds and SHA-256 manifests.
+- Refreshed the interface with a midnight-navy theme, native Windows 11 caption tint, vector icons, a collapsible console, and toast notifications.
+- Added Scrcpy USB-to-Wi-Fi handoff, saved wireless devices, optional Auto-Cast on connection, and persistent preset selection.
+- Added background GitHub release checks, Markdown release notes, version skipping, and in-place updating for packaged Windows builds.
+
 ## v3.1.0 - 2026-12-02
 - Fixed Windows ADB daemon pipe-inheritance hang in `DeviceMonitor` by launching `adb start-server` with `DEVNULL` and `close_fds=True`, raising poll timeouts to 5.0s with `stdin=DEVNULL`, and emitting manual Refresh diagnostics and troubleshooting hints to the Live Output Console.
 - Added **Saved Flash Profiles** (`profiles/*.json`) inside Fastboot Batch Flash Queue with Save/Load/Delete controls and missing-image validation prior to execution.

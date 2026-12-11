@@ -80,6 +80,8 @@ class DeviceMonitor(QThread):
                 self._manual_diag = False
 
                 adb_devs, adb_err = self._poll_adb()
+                if not self._running:
+                    break
                 fb_devs, fb_err = self._poll_fastboot()
                 found = adb_devs + fb_devs
 
@@ -137,7 +139,8 @@ class DeviceMonitor(QThread):
                 cmd,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
                 creationflags=NO_WINDOW,
             )
@@ -162,7 +165,7 @@ class DeviceMonitor(QThread):
             started_now = True
 
         out, err = self._run_quick([self._bin.adb, "devices", "-l"], timeout=5.0)
-        if err is not None and not started_now:
+        if err is not None and not started_now and self._running:
             self._adb_server_started = False
             ok, srv_err = self._ensure_adb_server()
             if not ok:

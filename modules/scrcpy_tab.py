@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -9,25 +10,48 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from core.binaries import BASE_DIR, format_cmd
+from core.binaries import BASE_DIR, Binaries, format_cmd
+from core.device_monitor import DeviceInfo
+from core.settings import Settings, WirelessDevice
+from core.wireless import WirelessWorker, is_usb
 from ui.common import Card, make_scroll_page
 
 
 class ScrcpyTab(QWidget):
+    notice = Signal(str, str)
+
     def __init__(
         self,
         launch_scrcpy: Callable[[list[str]], None],
         kill_sessions: Callable[[], None],
         parent: QWidget | None = None,
+        *,
+        binaries: Binaries,
+        settings: Settings,
+        selected_device: Callable[[], DeviceInfo | None],
+        launch_wireless: Callable[[str, list[str], Callable[[], None]], bool],
+        is_busy: Callable[[], bool],
     ) -> None:
         super().__init__(parent)
         self._launch = launch_scrcpy
         self._kill = kill_sessions
+        self._bin = binaries
+        self._settings = settings
+        self._selected_device = selected_device
+        self._launch_wireless = launch_wireless
+        self._is_busy = is_busy
+        self._worker: WirelessWorker | None = None
+        self._cast_args: list[str] | None = None
+        self._online: dict[str, DeviceInfo] = {}
+        self._seen: set[str] = set()
 
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -37,15 +61,16 @@ class ScrcpyTab(QWidget):
         preset_card = Card("Quick Presets")
         pr = QHBoxLayout()
         presets = [
-            ("Balanced (1600 / 60fps)", self._preset_balanced),
-            ("High FPS (120fps / 16M)", self._preset_high_fps),
-            ("Low Latency (800 / 4M)", self._preset_low_bw),
-            ("Virtual Desktop (1080p)", self._preset_virtual_desktop),
-            ("Audio Only", self._preset_audio_only),
+            ("balanced", "Balanced (1600 / 60fps)", self._preset_balanced),
+            ("high_fps", "High FPS (120fps / 16M)", self._preset_high_fps),
+            ("low_latency", "Low Latency (800 / 4M)", self._preset_low_bw),
+            ("virtual_desktop", "Virtual Desktop (1080p)", self._preset_virtual_desktop),
+            ("audio_only", "Audio Only", self._preset_audio_only),
         ]
-        for label, handler in presets:
+        self._presets = {key: handler for key, _, handler in presets}
+        for key, label, _ in presets:
             btn = QPushButton(label)
-            btn.clicked.connect(handler)
+            btn.clicked.connect(lambda _checked=False, name=key: self._apply_preset(name))
             pr.addWidget(btn)
         pr.addStretch(1)
         preset_card.body.addLayout(pr)
@@ -185,7 +210,10 @@ class ScrcpyTab(QWidget):
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(make_scroll_page(page))
+        tabs = QTabWidget()
+        tabs.addTab(self._build_wireless_page(), "Auto Wireless Cast")
+        tabs.addTab(make_scroll_page(page), "Manual / Presets")
+        outer.addWidget(tabs)
 
         self._chk_vd.toggled.connect(self._on_vd_toggled)
         self._chk_record.toggled.connect(self._on_record_toggled)
@@ -195,7 +223,196 @@ class ScrcpyTab(QWidget):
             chk.toggled.connect(self._update_preview)
         self._vd_spec.textChanged.connect(self._update_preview)
         self._start_app.textChanged.connect(self._update_preview)
+        self._presets.get(settings.scrcpy_last_preset, self._preset_balanced)()
         self._update_preview()
+
+    def _build_wireless_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        handoff = Card("Cast over Wi-Fi")
+        hint = QLabel("Connect and authorize your phone over USB first. Use a trusted Wi-Fi network "
+                      "for ADB over port 5555. Casts use your current Manual / Presets options.")
+        hint.setWordWrap(True)
+        handoff.body.addWidget(hint)
+        self._handoff_button = QPushButton("Auto Connect / Cast Wirelessly")
+        self._handoff_button.setObjectName("PrimaryBtn")
+        self._handoff_button.clicked.connect(self._start_handoff)
+        handoff.body.addWidget(self._handoff_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self._auto = QCheckBox("Auto-Cast when device connects")
+        self._auto.setChecked(self._settings.auto_scrcpy_enabled)
+        self._auto.toggled.connect(self._toggle_auto)
+        handoff.body.addWidget(self._auto)
+        self._wireless_status = QLabel()
+        self._wireless_status.setTextFormat(Qt.TextFormat.PlainText)
+        self._wireless_status.setWordWrap(True)
+        self._wireless_status.hide()
+        handoff.body.addWidget(self._wireless_status)
+        layout.addWidget(handoff)
+
+        saved = Card("Saved Wireless Devices")
+        self._saved = QListWidget()
+        self._saved.setMinimumHeight(80)
+        self._saved.setMaximumHeight(160)
+        saved.body.addWidget(self._saved)
+        self._saved_actions: list[QPushButton] = []
+        self._no_saved = QLabel("No wireless devices saved.")
+        self._no_saved.setObjectName("MutedLabel")
+        saved.body.addWidget(self._no_saved)
+        layout.addWidget(saved)
+        layout.addStretch()
+        self._populate_saved()
+        return make_scroll_page(page)
+
+    def _report(self, message: str, level: str) -> None:
+        self._wireless_status.setText(message)
+        self._wireless_status.show()
+        self.notice.emit(message, level)
+
+    def _apply_preset(self, name: str) -> None:
+        self._presets[name]()
+        try:
+            self._settings.update(scrcpy_last_preset=name)
+        except OSError as exc:
+            self._report(f"Could not save preset. {exc}", "warn")
+
+    def _populate_saved(self) -> None:
+        self._saved.clear()
+        self._saved_actions.clear()
+        for device in self._settings.wireless_devices:
+            entry = QWidget()
+            row = QHBoxLayout(entry)
+            row.setContentsMargins(8, 4, 8, 4)
+            name = QLabel(f"{device.name} — {device.endpoint}")
+            name.setTextFormat(Qt.TextFormat.PlainText)
+            row.addWidget(name, 1)
+
+            cast = QPushButton("Cast")
+            cast.clicked.connect(lambda _checked=False, d=device: self._start_wireless(d, cast=True))
+            reconnect = QPushButton("Reconnect")
+            reconnect.clicked.connect(lambda _checked=False, d=device: self._start_wireless(d, cast=False))
+            remove = QPushButton("Remove")
+            remove.clicked.connect(lambda _checked=False, d=device: self._remove_saved(d))
+            for button in (cast, reconnect, remove):
+                row.addWidget(button)
+                self._saved_actions.append(button)
+
+            item = QListWidgetItem()
+            item.setSizeHint(entry.sizeHint())
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self._saved.addItem(item)
+            self._saved.setItemWidget(item, entry)
+        self._saved.setVisible(bool(self._saved.count()))
+        self._no_saved.setVisible(not self._saved.count())
+        self._refresh_wireless_actions()
+
+    def _refresh_wireless_actions(self) -> None:
+        ready = self._worker is None and not self._is_busy()
+        self._handoff_button.setEnabled(ready)
+        for button in self._saved_actions:
+            button.setEnabled(ready)
+
+    def foreground_changed(self) -> None:
+        self._refresh_wireless_actions()
+
+    def _start_handoff(self) -> None:
+        device = self._selected_device()
+        if not device or not is_usb(device) or device.state != "device":
+            self._report("Select an authorized USB Android device in the device picker.", "warn")
+            return
+        self._start_wireless(device, cast=True)
+
+    def _remove_saved(self, device: WirelessDevice) -> None:
+        try:
+            self._settings.update(wireless_devices=[d for d in self._settings.wireless_devices if d != device])
+        except OSError as exc:
+            self._report(f"Could not remove saved device. {exc}", "warn")
+            return
+        self._populate_saved()
+        self._report(f"Removed {device.name} from saved devices.", "ok")
+
+    def _toggle_auto(self, enabled: bool) -> None:
+        try:
+            self._settings.update(auto_scrcpy_enabled=enabled)
+        except OSError as exc:
+            self._auto.blockSignals(True)
+            self._auto.setChecked(self._settings.auto_scrcpy_enabled)
+            self._auto.blockSignals(False)
+            self._report(f"Could not save Auto-Cast setting. {exc}", "warn")
+            return
+        self._seen.clear()
+        self._maybe_auto_cast()
+
+    def _device_key(self, serial: str) -> str:
+        return next((d.serial for d in self._settings.wireless_devices if d.endpoint == serial), serial)
+
+    def devices_updated(self, devices: list[DeviceInfo]) -> None:
+        self._online = {d.serial: d for d in devices if d.transport == "adb" and d.state == "device"
+                        and not d.serial.startswith("emulator-")}
+        if self._worker is None:
+            self._seen.intersection_update(self._device_key(serial) for serial in self._online)
+        self._maybe_auto_cast()
+
+    def _maybe_auto_cast(self) -> None:
+        if not self._settings.auto_scrcpy_enabled or self._worker or self._is_busy():
+            return
+        # Prefer an existing wireless transport when the same phone also appears over USB.
+        for device in sorted(self._online.values(), key=is_usb):
+            if self._device_key(device.serial) not in self._seen:
+                self._start_wireless(device, cast=True)
+                return
+
+    def _start_wireless(self, device: DeviceInfo | WirelessDevice, *, cast: bool) -> None:
+        if self._worker or self._is_busy():
+            return
+        if not self._bin.adb or (cast and not self._bin.scrcpy):
+            self._report("Install ADB and scrcpy in Binary Manager to use wireless casting.", "warn")
+            return
+        try:
+            self._cast_args = self._build_args(for_launch=True) if cast else None
+        except OSError as exc:
+            self._report(f"Could not prepare the recording folder. {exc}", "warn")
+            return
+        self._seen.add(self._device_key(device.serial))
+        self._wireless_status.setText("Connecting to the Android device…")
+        self._wireless_status.show()
+        self._worker = WirelessWorker(self._bin.adb, device, self)
+        self._worker.completed.connect(self._wireless_ready)
+        self._worker.failed.connect(self._wireless_failed)
+        self._worker.finished.connect(self._wireless_idle)
+        self._worker.start()
+        self._refresh_wireless_actions()
+
+    def _wireless_ready(self, endpoint: str, saved: WirelessDevice | None) -> None:
+        self._seen.add(endpoint)
+        if saved:
+            devices = [d for d in self._settings.wireless_devices
+                       if d.serial != saved.serial and d.endpoint != endpoint]
+            try:
+                self._settings.update(wireless_devices=[*devices, saved])
+                self._populate_saved()
+            except OSError as exc:
+                self._report(f"Wi-Fi connected, but settings could not be saved. {exc}", "warn")
+        if self._cast_args is None:
+            self._report(f"Wireless device connected at {endpoint}.", "ok")
+            return
+        message = f"Wireless cast active on {endpoint}"
+        message += " — safe to unplug USB." if saved else "."
+        if not self._launch_wireless(endpoint, self._cast_args, lambda: self._report(message, "ok")):
+            self._report(f"Could not start scrcpy on {endpoint}.", "err")
+
+    def _wireless_failed(self, detail: str) -> None:
+        self._report(f"Wireless connection failed. {detail}", "err")
+
+    def _wireless_idle(self) -> None:
+        self._worker.deleteLater()
+        self._worker = None
+        self._refresh_wireless_actions()
+        self._maybe_auto_cast()
+
+    def shutdown(self) -> None:
+        if self._worker:
+            self._worker.requestInterruption()
+            self._worker.wait()
 
     def _preset_balanced(self) -> None:
         self._chk_no_video.setChecked(False)

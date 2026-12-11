@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -113,7 +114,10 @@ class CommandRunner(QObject):
         if not self._proc.waitForFinished(1500):
             self._proc.kill()
 
-    def launch_session(self, executable: str | None, args: list[str], tag: str = "scrcpy") -> bool:
+    def launch_session(
+        self, executable: str | None, args: list[str], tag: str = "scrcpy",
+        on_started: Callable[[], None] | None = None,
+    ) -> bool:
         if not executable:
             self.log_chunk.emit(f"[ERROR] {tag} binary not found. Open Binary Manager to install.\n", "err")
             return False
@@ -149,6 +153,8 @@ class CommandRunner(QObject):
         proc.readyReadStandardOutput.connect(on_read)
         proc.finished.connect(on_done)
         proc.errorOccurred.connect(on_err)
+        if on_started is not None:
+            proc.started.connect(on_started)
 
         self.log_chunk.emit(f"$ {format_cmd(Path(executable).name, args)}\n", "cmd")
         self._sessions.append(proc)

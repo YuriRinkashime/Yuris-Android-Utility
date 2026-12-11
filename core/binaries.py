@@ -4,10 +4,15 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from PySide6.QtCore import QProcessEnvironment
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+APP_VERSION = "3.2.0"
+IS_FROZEN = getattr(sys, "frozen", False)
+APP_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent.parent
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR)) if IS_FROZEN else APP_DIR
+BASE_DIR = APP_DIR
 BIN_DIR = BASE_DIR / "bin"
 EXT = ".exe" if os.name == "nt" else ""
 
