@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from dataclasses import dataclass
 from ipaddress import IPv4Address
 
 from PySide6.QtCore import QThread, Signal
@@ -10,6 +11,42 @@ from core.device_monitor import NO_WINDOW, DeviceInfo
 from core.settings import WirelessDevice
 
 ADB_PORT = 5555
+TLS_SERVICE = "_adb-tls-connect._tcp"
+WIFI_ROUTE = r"\bdev\s+(?:s?wlan|wifi|wlp)[\w.-]*\s+[^\r\n]*?\bsrc\s+([\d.]+)"
+
+
+@dataclass(frozen=True)
+class MdnsDevice:
+    instance: str
+    ip: str
+    port: int
+
+    @property
+    def endpoint(self) -> str:
+        return f"{self.ip}:{self.port}"
+
+    @property
+    def selector(self) -> str:
+        return f"{self.instance}.{TLS_SERVICE}"
+
+
+def parse_mdns_services(output: str) -> list[MdnsDevice]:
+    devices = {}
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) != 3 or fields[1].rstrip(".") != TLS_SERVICE:
+            continue
+        instance, _, address = fields
+        ip, _, port = address.rpartition(":")
+        try:
+            ip = str(IPv4Address(ip))
+            number = int(port)
+        except ValueError:
+            continue
+        if 1 <= number <= 65535:
+            device = MdnsDevice(instance, ip, number)
+            devices[device.endpoint] = device
+    return list(devices.values())
 
 
 def is_usb(device: DeviceInfo) -> bool:
@@ -30,9 +67,10 @@ def _wifi_ipv4(output: str, pattern: str) -> str | None:
 
 class WirelessWorker(QThread):
     completed = Signal(str, object)
+    discovered = Signal(list)
     failed = Signal(str)
 
-    def __init__(self, adb: str, device: DeviceInfo | WirelessDevice, parent=None) -> None:
+    def __init__(self, adb: str, device: DeviceInfo | WirelessDevice | MdnsDevice | None, parent=None) -> None:
         super().__init__(parent)
         self._adb = adb
         self._device = device
@@ -59,30 +97,53 @@ class WirelessWorker(QThread):
         if self._run_adb("-s", serial, "get-state") != "device":
             raise ValueError(f"{serial} is not an authorized, online Android device.")
 
+    def _wifi_address(self, selector: tuple[str, str]) -> str:
+        for args, pattern in (
+            (("ip", "-f", "inet", "addr", "show", "wlan0"), r"\binet\s+([\d.]+)/"),
+            (("ip", "route", "get", "1.1.1.1"), WIFI_ROUTE),
+            (("ip", "route"), WIFI_ROUTE),
+        ):
+            try:
+                output = self._run_adb(*selector, "shell", *args)
+            except ValueError:
+                continue
+            if address := _wifi_ipv4(output, pattern):
+                return address
+        raise ValueError("Could not find a Wi-Fi IPv4 address. Connect the phone to the same Wi-Fi network.")
+
     def _handoff(self, device: DeviceInfo) -> WirelessDevice:
         selector = ("-s", device.serial)
         self._run_adb(*selector, "wait-for-usb-device")
         self._require_online(device.serial)
-        try:
-            addresses = self._run_adb(*selector, "shell", "ip", "-f", "inet", "addr", "show", "wlan0")
-        except ValueError:
-            addresses = ""
-        ip = _wifi_ipv4(addresses, r"\binet\s+([\d.]+)/")
-        if ip is None:
-            routes = self._run_adb(*selector, "shell", "ip", "route")
-            ip = _wifi_ipv4(routes, r"^[^\r\n]*\bdev\s+wlan\d+\b[^\r\n]*\bsrc\s+([\d.]+)")
-        if ip is None:
-            raise ValueError("Could not find a Wi-Fi IPv4 address. Connect the phone to the same Wi-Fi network.")
+        ip = self._wifi_address(selector)
         saved = WirelessDevice((device.model or device.serial).replace("_", " "), ip, ADB_PORT, device.serial)
         self._run_adb(*selector, "tcpip", str(ADB_PORT))
         self.msleep(1500)
         self._connect(saved.endpoint)
         return saved
 
+    def _connect_mdns(self, device: MdnsDevice) -> None:
+        selector = device.selector
+        try:
+            # ADB may have already connected to a paired device by its service name.
+            self._require_online(selector)
+        except ValueError:
+            selector = device.endpoint
+            self._connect(selector)
+        serial = self._run_adb("-s", selector, "shell", "getprop", "ro.serialno")
+        model = self._run_adb("-s", selector, "shell", "getprop", "ro.product.model")
+        self.completed.emit(selector, WirelessDevice(
+            model or device.instance, device.ip, device.port, serial or device.instance,
+        ))
+
     def run(self) -> None:
         try:
             device = self._device
-            if isinstance(device, WirelessDevice):
+            if device is None:
+                self.discovered.emit(parse_mdns_services(self._run_adb("mdns", "services")))
+            elif isinstance(device, MdnsDevice):
+                self._connect_mdns(device)
+            elif isinstance(device, WirelessDevice):
                 self._connect(device.endpoint)
                 self.completed.emit(device.endpoint, None)
             elif is_usb(device):

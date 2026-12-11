@@ -48,6 +48,13 @@ class Settings:
     scrcpy_last_preset: str = "balanced"
     _path: Path = field(default=SETTINGS_PATH, repr=False, compare=False)
 
+    def __post_init__(self) -> None:
+        self.wireless_devices = self._unique_devices(self.wireless_devices)
+
+    @staticmethod
+    def _unique_devices(devices) -> list[WirelessDevice]:
+        return list({device.serial: device for device in devices}.values())
+
     @classmethod
     def load(cls, path: Path = SETTINGS_PATH) -> Settings:
         settings = cls(_path=path)
@@ -64,8 +71,16 @@ class Settings:
                 setattr(settings, key, value)
         if isinstance(data.get("wireless_devices"), list):
             devices = (WirelessDevice.from_json(item) for item in data["wireless_devices"])
-            settings.wireless_devices = list({item.endpoint: item for item in devices if item}.values())
+            settings.wireless_devices = cls._unique_devices(item for item in devices if item is not None)
         return settings
+
+    def remember_wireless(self, device: WirelessDevice) -> None:
+        by_serial = {
+            saved.serial: saved for saved in self.wireless_devices
+            if saved.serial == device.serial or saved.endpoint != device.endpoint
+        }
+        by_serial[device.serial] = device
+        self.update(wireless_devices=list(by_serial.values()))
 
     def update(self, **changes: object) -> None:
         updated = replace(self, **changes)

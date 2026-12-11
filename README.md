@@ -1,7 +1,7 @@
 # Yuri's Android Utility
 
 <p align="left">
-  <img src="https://img.shields.io/badge/Version-3.2.0-2563EB?style=for-the-badge" alt="Version 3.2.0">
+  <img src="https://img.shields.io/badge/Version-3.2.1-2563EB?style=for-the-badge" alt="Version 3.2.1">
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/UI-PySide6-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6">
   <img src="https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows">
@@ -69,11 +69,11 @@ Yuris-Android-Utility/
 
 ### Option 1: Portable EXE
 
-1. Download `YurisAndroidUtility-v3.2.0-win64.exe` or the portable ZIP from the [v3.2.0 release](https://github.com/YuriRinkashime/Yuris-Android-Utility/releases/tag/v3.2.0). Release downloads include `SHA256SUMS.txt`.
+1. Download `YurisAndroidUtility-v3.2.1-win64.exe` or the portable ZIP from the [v3.2.1 release](https://github.com/YuriRinkashime/Yuris-Android-Utility/releases/tag/v3.2.1). Release downloads include `SHA256SUMS.txt`.
 2. Put the EXE in a writable folder and launch it. Binary Manager can download the required Android tools on first launch.
 3. Keep `bin/`, `logs/`, `pulls/`, `recordings/`, `profiles/`, and `settings.json` beside the EXE if you move the installation.
 
-Use **Check Updates** in the sidebar to view release notes or change the startup check preference. Packaged builds can download, replace, and restart the EXE in place. The updater verifies SHA-256 when a matching entry is present.
+Use **Check Updates** in the sidebar to view release notes or change the startup check preference. The updater verifies SHA-256 when a matching entry is present, runs the downloaded EXE's headless self-check, and keeps a backup until the updated app starts normally.
 
 ### Option 2: One-Click Source Setup
 1. Install **Python 3.11+** from [python.org](https://www.python.org/downloads/).
@@ -95,7 +95,9 @@ After initial setup, use **`launch.bat`** anytime to open the GUI without a cons
 
 ## Wireless Casting
 
-On a trusted Wi-Fi network, authorize the Android device over USB and select it in the top bar. Open **Scrcpy → Auto Wireless Cast → Auto Connect / Cast Wirelessly**. Keep USB connected until the app confirms the wireless cast. Use **Cast** or **Reconnect** on a saved device to connect again using its last known address. If the phone's Wi-Fi address changes, repeat the USB handoff.
+On a trusted Wi-Fi network, authorize the Android device over USB and select it in the top bar. Open **Scrcpy → Auto Wireless Cast → Auto Connect / Cast Wirelessly**. Keep USB connected until the app confirms the wireless cast. Use **Cast** or **Reconnect** to reuse a saved address.
+
+For Android 11 and later, pair the phone once through **Wireless Debugging** using the ADB module. In Scrcpy, choose **mDNS Scan**, select the discovered device, and choose **Connect** to save its current address. If a USB-only bookmark goes stale, repeat the USB handoff to refresh it.
 
 ## Build the Windows EXE
 

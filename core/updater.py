@@ -174,12 +174,23 @@ class UpdateDownloadWorker(QThread):
             self.failed.emit(str(exc))
 
 
+def cleanup_update_backup() -> None:
+    if IS_FROZEN:
+        target = Path(sys.executable).resolve()
+        try:
+            target.with_name(target.name + ".bak").unlink(missing_ok=True)
+        except OSError:
+            # A locked backup can be retried on the next startup.
+            pass
+
+
 def launch_installer(download: Path) -> None:
     if not IS_FROZEN or os.name != "nt":
         raise OSError("In-app installation requires a packaged Windows executable.")
 
     target = Path(sys.executable).resolve()
     script = download.with_name("yau_update.bat")
+    helper = download.with_name("yau_update.ps1")
     log = download.with_name("yau_update.log")
     payload = {"source": str(download), "target": str(target), "log": str(log),
                "batch": str(script), "ownerId": os.getpid()}
@@ -192,43 +203,69 @@ $update = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString(
 $source = $update.source
 $target = $update.target
 $log = $update.log
+$backup = $target + '.bak'
+$installDir = [IO.Path]::GetDirectoryName($target)
 $owner = Get-Process -Id $update.ownerId -ErrorAction SilentlyContinue
 if ($owner -and !$owner.WaitForExit(60000)) {{
     Set-Content -LiteralPath $log -Value 'The app did not exit within 60 seconds.'
     exit 1
 }}
-try {{
-    $staged = [IO.Path]::Combine([IO.Path]::GetDirectoryName($target), '.yau-' + [guid]::NewGuid() + '.exe')
-    [IO.File]::Copy($source, $staged)
+function Move-WithRetry($from, $to) {{
     for ($attempt = 0; ; $attempt++) {{
         try {{
-            [IO.File]::Replace($staged, $target, [NullString]::Value)
-            break
+            [IO.File]::Move($from, $to)
+            return
         }} catch [IO.IOException] {{
+            if ([IO.File]::Exists($to)) {{ throw }}
             if ($attempt -ge 39) {{ throw }}
             Start-Sleep -Milliseconds 500
         }}
     }}
+}}
+
+$env:PYINSTALLER_RESET_ENVIRONMENT = '1'
+try {{
+    $probe = Start-Process -FilePath $source -ArgumentList '--self-check' -WindowStyle Hidden -PassThru
+    if (!$probe.WaitForExit(45000)) {{
+        $probe.Kill()
+        throw 'The updated executable timed out during its self-check.'
+    }}
+    if ($probe.ExitCode -ne 0) {{
+        throw "The updated executable failed its self-check (exit $($probe.ExitCode))."
+    }}
+
+    $staged = [IO.Path]::Combine($installDir, '.yau-' + [guid]::NewGuid() + '.exe')
+    [IO.File]::Copy($source, $staged)
+    Move-WithRetry $target $backup
+    try {{
+        [IO.File]::Move($staged, $target)
+    }} catch {{
+        Move-WithRetry $backup $target
+        throw
+    }}
 }} catch {{
     Set-Content -LiteralPath $log -Value $_
-    if ($staged -and [IO.File]::Exists($staged)) {{ [IO.File]::Delete($staged) }}
+    if ($staged) {{
+        try {{ [IO.File]::Delete($staged) }} catch {{ Add-Content -LiteralPath $log -Value $_ }}
+    }}
 }}
 try {{
-    $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
-    Start-Process -FilePath $target -WorkingDirectory ([IO.Path]::GetDirectoryName($target))
+    $next = if ([IO.File]::Exists($target)) {{ $target }} else {{ $backup }}
+    Start-Process -FilePath $next -WorkingDirectory $installDir
     if (![IO.File]::Exists($log)) {{
         [IO.File]::Delete($source)
         [IO.File]::Delete($update.batch)
+        [IO.File]::Delete($PSCommandPath)
         [IO.Directory]::Delete([IO.Path]::GetDirectoryName($source))
     }}
 }} catch {{
     Add-Content -LiteralPath $log -Value $_
 }}
 """
-    encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+    helper.write_text(command, encoding="ascii")
     script.write_text(
         '@echo off\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" '
-        f'-NoProfile -NonInteractive -EncodedCommand {encoded}\n',
+        '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0yau_update.ps1"\n',
         encoding="ascii",
     )
     # Keep the batch path out of cmd.exe's command line, where percent signs expand.

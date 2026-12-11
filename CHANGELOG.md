@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.2.1 - 2026-12-11
+
+- Keep one wireless bookmark per device serial and update it in place when the address changes.
+- Discover and reconnect to paired Android Wireless Debugging endpoints with mDNS. Use Wi-Fi routes when the primary interface lookup fails.
+- Self-check Windows updates before replacement, restore the previous EXE if the swap fails, and remove the backup after a normal launch.
+- Run CI and release actions on Node.js 24 and require the frozen EXE to pass its self-check before publishing.
+
 ## v3.2.0 - 2026-12-11
 
 - Added portable Windows x64 builds with settings and runtime folders beside the executable, plus GitHub Release builds and SHA-256 manifests.

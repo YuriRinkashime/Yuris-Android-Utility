@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from core.binaries import BASE_DIR, Binaries, format_cmd
 from core.device_monitor import DeviceInfo
 from core.settings import Settings, WirelessDevice
-from core.wireless import WirelessWorker, is_usb
+from core.wireless import MdnsDevice, WirelessWorker, is_usb
 from ui.common import Card, make_scroll_page
 
 
@@ -50,6 +50,8 @@ class ScrcpyTab(QWidget):
         self._is_busy = is_busy
         self._worker: WirelessWorker | None = None
         self._cast_args: list[str] | None = None
+        self._usb_handoff = False
+        self._mdns_serials: dict[str, str] = {}
         self._online: dict[str, DeviceInfo] = {}
         self._seen: set[str] = set()
 
@@ -250,6 +252,27 @@ class ScrcpyTab(QWidget):
         layout.addWidget(handoff)
 
         saved = Card("Saved Wireless Devices")
+        scan_row = QHBoxLayout()
+        scan_hint = QLabel("Discover phones already paired through Android Wireless Debugging.")
+        scan_hint.setWordWrap(True)
+        scan_row.addWidget(scan_hint, 1)
+        self._scan_button = QPushButton("mDNS Scan")
+        self._scan_button.clicked.connect(lambda: self._start_wireless(None, cast=False))
+        scan_row.addWidget(self._scan_button)
+        saved.body.addLayout(scan_row)
+
+        self._scan_panel = QWidget()
+        results_row = QHBoxLayout(self._scan_panel)
+        results_row.setContentsMargins(0, 0, 0, 0)
+        self._scan_results = QComboBox()
+        self._scan_results.setAccessibleName("Discovered wireless devices")
+        results_row.addWidget(self._scan_results, 1)
+        self._connect_discovered = QPushButton("Connect")
+        self._connect_discovered.clicked.connect(self._connect_mdns)
+        results_row.addWidget(self._connect_discovered)
+        self._scan_panel.hide()
+        saved.body.addWidget(self._scan_panel)
+
         self._saved = QListWidget()
         self._saved.setMinimumHeight(80)
         self._saved.setMaximumHeight(160)
@@ -308,6 +331,8 @@ class ScrcpyTab(QWidget):
     def _refresh_wireless_actions(self) -> None:
         ready = self._worker is None and not self._is_busy()
         self._handoff_button.setEnabled(ready)
+        self._scan_button.setEnabled(ready)
+        self._connect_discovered.setEnabled(ready and self._scan_results.count() > 0)
         for button in self._saved_actions:
             button.setEnabled(ready)
 
@@ -343,6 +368,8 @@ class ScrcpyTab(QWidget):
         self._maybe_auto_cast()
 
     def _device_key(self, serial: str) -> str:
+        if serial in self._mdns_serials:
+            return self._mdns_serials[serial]
         return next((d.serial for d in self._settings.wireless_devices if d.endpoint == serial), serial)
 
     def devices_updated(self, devices: list[DeviceInfo]) -> None:
@@ -361,7 +388,20 @@ class ScrcpyTab(QWidget):
                 self._start_wireless(device, cast=True)
                 return
 
-    def _start_wireless(self, device: DeviceInfo | WirelessDevice, *, cast: bool) -> None:
+    def _connect_mdns(self) -> None:
+        if device := self._scan_results.currentData():
+            self._start_wireless(device, cast=False)
+
+    def _show_discoveries(self, devices: list[MdnsDevice]) -> None:
+        for device in devices:
+            self._scan_results.addItem(f"{device.instance} — {device.endpoint}", device)
+        self._scan_panel.setVisible(bool(devices))
+        if devices:
+            self._report(f"Discovered {len(devices)} Wireless Debugging endpoint(s). Select a device to connect.", "info")
+        else:
+            self._report("No Wireless Debugging endpoints found. Check Wi-Fi and enable Wireless Debugging on the phone.", "info")
+
+    def _start_wireless(self, device: DeviceInfo | WirelessDevice | MdnsDevice | None, *, cast: bool) -> None:
         if self._worker or self._is_busy():
             return
         if not self._bin.adb or (cast and not self._bin.scrcpy):
@@ -372,36 +412,49 @@ class ScrcpyTab(QWidget):
         except OSError as exc:
             self._report(f"Could not prepare the recording folder. {exc}", "warn")
             return
-        self._seen.add(self._device_key(device.serial))
-        self._wireless_status.setText("Connecting to the Android device…")
+        self._usb_handoff = isinstance(device, DeviceInfo) and is_usb(device)
+        if isinstance(device, WirelessDevice):
+            device = next((self._scan_results.itemData(index) for index in range(self._scan_results.count())
+                           if self._scan_results.itemData(index).endpoint == device.endpoint), device)
+        if isinstance(device, (DeviceInfo, WirelessDevice)):
+            self._seen.add(self._device_key(device.serial))
+        if device is None:
+            self._scan_results.clear()
+            self._scan_panel.hide()
+        self._wireless_status.setText(
+            "Scanning for Wireless Debugging endpoints…" if device is None else "Connecting to the Android device…"
+        )
         self._wireless_status.show()
         self._worker = WirelessWorker(self._bin.adb, device, self)
         self._worker.completed.connect(self._wireless_ready)
+        self._worker.discovered.connect(self._show_discoveries)
         self._worker.failed.connect(self._wireless_failed)
         self._worker.finished.connect(self._wireless_idle)
         self._worker.start()
         self._refresh_wireless_actions()
 
     def _wireless_ready(self, endpoint: str, saved: WirelessDevice | None) -> None:
-        self._seen.add(endpoint)
+        display = saved.endpoint if saved else endpoint
         if saved:
-            devices = [d for d in self._settings.wireless_devices
-                       if d.serial != saved.serial and d.endpoint != endpoint]
+            if endpoint != saved.endpoint:
+                self._mdns_serials[endpoint] = saved.serial
+            self._seen.add(saved.serial)
             try:
-                self._settings.update(wireless_devices=[*devices, saved])
+                self._settings.remember_wireless(saved)
                 self._populate_saved()
             except OSError as exc:
                 self._report(f"Wi-Fi connected, but settings could not be saved. {exc}", "warn")
+        self._seen.add(self._device_key(endpoint))
         if self._cast_args is None:
-            self._report(f"Wireless device connected at {endpoint}.", "ok")
+            self._report(f"Wireless device connected at {display}.", "ok")
             return
-        message = f"Wireless cast active on {endpoint}"
-        message += " — safe to unplug USB." if saved else "."
+        message = f"Wireless cast active on {display}"
+        message += " — safe to unplug USB." if self._usb_handoff else "."
         if not self._launch_wireless(endpoint, self._cast_args, lambda: self._report(message, "ok")):
             self._report(f"Could not start scrcpy on {endpoint}.", "err")
 
     def _wireless_failed(self, detail: str) -> None:
-        self._report(f"Wireless connection failed. {detail}", "err")
+        self._report(f"Wireless ADB operation failed. {detail}", "err")
 
     def _wireless_idle(self) -> None:
         self._worker.deleteLater()

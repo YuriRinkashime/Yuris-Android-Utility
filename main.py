@@ -37,7 +37,7 @@ from core.binaries import APP_VERSION, BASE_DIR, RESOURCE_DIR, Binaries, split_c
 from core.device_monitor import DeviceInfo, DeviceMonitor
 from core.runner import CommandJob, CommandRunner
 from core.settings import Settings
-from core.updater import Release, UpdateCheckWorker
+from core.updater import Release, UpdateCheckWorker, cleanup_update_backup
 from modules.adb_tab import AdbTab
 from modules.extras_tab import ExtrasTab
 from modules.fastboot_tab import FastbootTab
@@ -69,7 +69,7 @@ def _zip_contains_payload(zip_path: Path) -> bool:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, *, start_background_tasks: bool = True) -> None:
         super().__init__()
         self.setWindowTitle(f"Yuri's Android Utility v{APP_VERSION}")
         self.resize(1220, 790)
@@ -93,6 +93,8 @@ class MainWindow(QMainWindow):
         self._drop_overlay.files_dropped.connect(self._handle_dropped_files)
         self._wire_signals()
         self._refresh_binary_badge()
+        if not start_background_tasks:
+            return
         self._monitor.start()
 
         # Prompt Binary Manager on first launch if any binary is missing
@@ -731,14 +733,26 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
-if __name__ == "__main__":
-    app = QApplication(sys.argv)
+def main() -> int:
+    self_check = "--self-check" in sys.argv[1:]
+    if self_check:
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    app = QApplication(sys.argv[:1] if self_check else sys.argv)
     app.setApplicationVersion(APP_VERSION)
-    app.setWindowIcon(QIcon(str(RESOURCE_DIR / "assets" / "app_icon.png")))
+    icon = QIcon(str(RESOURCE_DIR / "assets" / "app_icon.png"))
+    app.setWindowIcon(icon)
     font = app.font()
     font.setFamilies(["SF Pro Display", "Segoe UI Variable", "Segoe UI", "sans-serif"])
     app.setFont(font)
     app.setStyleSheet(DARK_QSS)
+    if self_check:
+        win = MainWindow(start_background_tasks=False)
+        return int(icon.pixmap(32).isNull() or win.centralWidget() is None)
     win = MainWindow()
     win.show()
-    sys.exit(app.exec())
+    cleanup_update_backup()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

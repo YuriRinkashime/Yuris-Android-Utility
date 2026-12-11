@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from PySide6.QtCore import QProcessEnvironment
 
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.2.1"
 IS_FROZEN = getattr(sys, "frozen", False)
 APP_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent.parent
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR)) if IS_FROZEN else APP_DIR

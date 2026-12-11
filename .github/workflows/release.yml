@@ -12,9 +12,9 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
           architecture: x64
@@ -40,8 +40,15 @@ jobs:
       - name: Build executable and portable ZIP
         run: python build_exe.py --portable
 
+      - name: Run frozen application self-check
+        run: |
+          $exe = Join-Path $PWD.Path "dist/YurisAndroidUtility-${{ steps.version.outputs.tag }}-win64.exe"
+          $process = Start-Process -FilePath $exe -ArgumentList '--self-check' -WindowStyle Hidden -PassThru
+          if (-not $process.WaitForExit(45000)) { $process.Kill(); throw "Frozen self-check timed out." }
+          if ($process.ExitCode -ne 0) { throw "Frozen self-check failed with exit code $($process.ExitCode)." }
+
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
